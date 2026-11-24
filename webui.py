@@ -2,7 +2,7 @@
 """
 webui.py：網頁控制台的本機伺服器（只綁定 127.0.0.1，其他電腦連不到）
 
-由常駐程式（kraken_lcd.py run）在背景執行緒啟動，瀏覽器開 http://127.0.0.1:8765 即可操作。
+由常駐程式（kraken_lcd.py run）在背景執行緒啟動，瀏覽器開 http://127.0.0.1:8780 即可操作。
 API：
   GET  /                 控制台網頁（ui/index.html）
   GET  /api/config       讀 config.json
@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(HERE, "ui")
 MEDIA_DIR = os.path.join(HERE, "media")
-PORT = 8765
+PORT = 8780   # 原本是 8765，讓給 PhoneBox（它固定要用 127.0.0.1:8765）
 
 
 class SharedState:
