@@ -4,7 +4,7 @@ kraken_lcd.py：取代 NZXT CAM 的 Kraken 2024 Plus LCD＋RGB 控制程式（�
 
 用法：
   python kraken_lcd.py run                 依 config.json 持續顯示 LCD 與 RGB（改存 config.json 立即套用），
-                                           並提供網頁控制台 http://127.0.0.1:8765
+                                           並提供網頁控制台 http://127.0.0.1:8780
   python kraken_lcd.py ui                  開啟網頁控制台（常駐程式沒在跑會先啟動）
   python kraken_lcd.py run --mode clock    臨時覆寫 LCD 模式（不改 config.json）
   python kraken_lcd.py liquid              切回韌體內建液溫畫面
@@ -568,7 +568,8 @@ def cmd_ui():
             pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
             subprocess.Popen([pyw, os.path.join(HERE, "kraken_lcd.py"), "run"], cwd=HERE)
         time.sleep(4)
-    webbrowser.open("http://127.0.0.1:8765")
+    from webui import PORT                        # 埠號只在 webui.py 定義一次
+    webbrowser.open("http://127.0.0.1:%d" % PORT)
 
 
 def single_instance_probe():
