@@ -800,6 +800,6 @@ if __name__ == "__main__":
     for i, (f, rds) in enumerate(faces):
         img = circle_preview(render(f, rds, now))
         sheet.paste(img, (10 + (i % 3) * (SIZE + 10), 10 + (i // 3) * (SIZE + 10)))
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "preview_all.png")
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs", "preview_all.png")
     sheet.save(out)
     print("已輸出", out)

@@ -45,7 +45,8 @@ import rgb
 from kraken_device import KrakenLCD, image_to_rgb565
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(HERE, "config.json")
+CONFIG_PATH = os.path.join(HERE, "config.json")                   # 使用者自己的設定（不進 git）
+CONFIG_EXAMPLE_PATH = os.path.join(HERE, "config.example.json")   # 預設設定範本（進 git）
 LOG_PATH = os.path.join(HERE, "kraken_lcd.log")
 
 _LOG = logging.getLogger("kraken_lcd")
@@ -78,7 +79,16 @@ def single_instance():
     return h
 
 
+def ensure_config():
+    """config.json 不存在時（剛下載、第一次執行），從 config.example.json 複製一份當起點。"""
+    if not os.path.exists(CONFIG_PATH) and os.path.exists(CONFIG_EXAMPLE_PATH):
+        import shutil
+        shutil.copyfile(CONFIG_EXAMPLE_PATH, CONFIG_PATH)
+        _LOG.info("找不到 config.json，已從 config.example.json 建立")
+
+
 def load_config():
+    ensure_config()
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -653,6 +663,7 @@ def main():
     ap.add_argument("--restarted", action="store_true", help="（內部用）由網頁控制台重新啟動時帶入，會等舊程序結束")
     args = ap.parse_args()
     setup_logging(args.verbose)
+    ensure_config()          # 主迴圈會先查 config.json 的修改時間，所以啟動時就要確保檔案存在
 
     if args.command == "run":
         global _MUTEX

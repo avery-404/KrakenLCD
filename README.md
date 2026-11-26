@@ -7,7 +7,7 @@
 
 LCD 畫面預覽：
 
-![LCD 畫面預覽](preview_all.png)
+![LCD 畫面預覽](docs/preview_all.png)
 
 網頁控制台：
 
@@ -61,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File install_autostart.ps1
 **開機到程式啟動前**：LCD 與燈光由水冷韌體自己決定（通常是上一次的畫面或韌體預設），登入約 10 秒後程式啟動，才換成你的設定。
 
 ## 設定
-所有設定存在 `config.json`，網頁控制台會直接改寫它；手動編輯存檔後也會立即套用。
+所有設定存在 `config.json`，網頁控制台會直接改寫它；手動編輯存檔後也會立即套用。第一次執行時會從 `config.example.json`（預設值範本）自動建立 `config.json`；`config.json` 是個人設定，不納入版本控制。
 圖片與 GIF 放在 `media/` 資料夾（不納入版本控制）。
 
 ### 音訊律動設定
@@ -93,7 +93,7 @@ It **never sends pump or fan speed commands**, so it runs alongside [Fan Control
 
 LCD face previews:
 
-![LCD face previews](preview_all.png)
+![LCD face previews](docs/preview_all.png)
 
 Web console:
 
@@ -147,7 +147,7 @@ This creates a scheduled task "KrakenLCD" that starts with highest privileges 10
 **Before the program starts at boot**, the LCD and lighting are whatever the cooler firmware shows (usually the last image or the firmware default). About 10 seconds after login the program takes over with your settings.
 
 ## Configuration
-All settings live in `config.json`. The web console writes to it, and manual edits apply as soon as the file is saved.
+All settings live in `config.json`. The web console writes to it, and manual edits apply as soon as the file is saved. On first run, `config.json` is created from `config.example.json` (the default template); `config.json` holds your own settings and is not tracked by git.
 Put images and GIFs in the `media/` folder (not tracked by git).
 
 ### Audio effect settings
