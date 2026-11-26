@@ -8,3 +8,6 @@ compare/
 
 # 本機參考資料（含 CAM 設定備份與截圖，不公開）
 reference/
+
+# 使用者自己的設定（第一次執行時從 config.example.json 複製）
+config.json
