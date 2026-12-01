@@ -3,7 +3,7 @@
 # 用法：
 #   一般 PowerShell 執行   → 以一般權限執行（CPU 溫度讀不到，改顯示 CPU 使用率）
 #   系統管理員 PowerShell → 以最高權限執行（可讀 CPU 溫度與即時時脈，建議）
-#   powershell -ExecutionPolicy Bypass -File H:\KrakenLCD\kraken_lcd\install_autostart.ps1
+#   在本程式資料夾內執行：powershell -ExecutionPolicy Bypass -File install_autostart.ps1
 #   加 -Remove 參數則移除排程。
 param([switch]$Remove)
 
