@@ -102,7 +102,7 @@
 | 迷你模式：主題、顏色、透明度、尺寸、方向、置頂、顯示哪些讀值 | ➖ | 桌面小工具，與水冷無關 |
 | 裝置韌體更新（Kraken Plus 1.0.7） | ➖ | 需要時暫時開 CAM 更新 |
 | CAM 設定檔：每個設定檔綁定照明與冷卻預設，可依程式自動切換 | ⬜ | 可用多個 config 檔＋切換指令實作 |
-| 設定備份：匯出／匯入 JSON | ✅ | 本程式設定就是 `config.json` |
+| 設定備份：匯出／匯入 JSON | ✅ | 本程式設定就是 `config.json`；預設值範本是 `config.example.json`，刪掉 `config.json` 再啟動即回到預設 |
 | 支援（送出客服單）、Beta | ➖ | |
 | （本程式額外）每個設定一鍵還原預設、整個畫面／燈效全部還原、控制台「重新啟動」按鈕 | ✅ | 重新啟動會讓常駐程式收尾後自己開新程序，承襲系統管理員權限，不必按 UAC |
 
@@ -110,6 +110,7 @@
 
 - CAM 開著時會同時送冷卻與燈效指令，與 Fan Control、本程式互搶（曾見 Fan Control 日誌 `TryOpen failed (device busy or inaccessible)`）；使用本程式時請關閉 CAM。
 - 本程式以共用模式開 HID，Fan Control 可同時運作（實測推畫面期間風扇工作比照常變化）。
+- CPU 溫度借用 Fan Control 的 `LibreHardwareMonitorLib.dll`，但一律先複製到 `lhm_lib\` 再載入，不鎖住 Fan Control 的檔案；否則 Fan Control 自動更新會換不掉被鎖的 DLL，更新只做一半、之後打不開。
 - LCD 用的 WinUSB 介面是獨占的：同一時間只能有一個程式推畫面。
 - 建議以系統管理員身分執行：`Stop-Service CAMService; Set-Service CAMService -StartupType Manual`。CAM 每次啟動都會把服務改回「自動」。
 
@@ -219,7 +220,7 @@ Status: ✅ "Firmware" effects use firmware animations (mode values in `HW_MODES
 | Mini mode: theme, color, opacity, size, orientation, always on top, which readings to show | ➖ | Desktop widget, unrelated to the cooler |
 | Device firmware update (Kraken Plus 1.0.7) | ➖ | Open CAM temporarily when an update is needed |
 | CAM profiles: each binds lighting and cooling presets and can switch per application | ⬜ | Could be done with multiple config files plus a switch command |
-| Settings backup: export / import JSON | ✅ | This tool's settings are simply `config.json` |
+| Settings backup: export / import JSON | ✅ | This tool's settings are simply `config.json`; the defaults live in `config.example.json`, so deleting `config.json` and restarting resets everything |
 | Support (submit a ticket), Beta | ➖ | |
 | (Extra in this tool) per-setting reset to default, reset a whole face / effect, Restart button in the console | ✅ | Restart makes the background program shut down cleanly and start a new process that keeps administrator rights, with no UAC prompt |
 
@@ -227,5 +228,6 @@ Status: ✅ "Firmware" effects use firmware animations (mode values in `HW_MODES
 
 - While open, CAM sends its own cooling and lighting commands and fights with Fan Control and this tool (Fan Control logged `TryOpen failed (device busy or inaccessible)`); close CAM while using this tool.
 - This tool opens the HID device in shared mode, so Fan Control keeps working (tested: fan duty kept changing while frames were being sent).
+- CPU temperature uses Fan Control's `LibreHardwareMonitorLib.dll`, but always from a copy in `lhm_lib\`, so Fan Control's files are never locked. Otherwise Fan Control's self-update cannot replace the locked DLLs, is left half-applied, and Fan Control no longer starts.
 - The WinUSB interface used for the LCD is exclusive: only one program can push frames at a time.
 - Run as administrator: `Stop-Service CAMService; Set-Service CAMService -StartupType Manual`. CAM sets the service back to "Automatic" every time it starts.
