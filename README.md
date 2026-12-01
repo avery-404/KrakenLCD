@@ -28,7 +28,7 @@ LCD 畫面預覽：
 - **網頁控制台**：`http://127.0.0.1:8780`（只綁定本機），改設定約 0.3 秒後自動套用並顯示預覽；介面可切換中文／English，每個設定都能一鍵還原預設；頁首的「重新啟動」按鈕可直接重啟常駐程式（不必再按 UAC）。
 - 拔線、睡眠喚醒後自動重連；LCD 每張畫面送兩次並確認回覆，避免殘影疊圖。
 
-各功能與 CAM 的詳細對照見 [FEATURES.md](FEATURES.md)。
+各功能與 CAM 的詳細對照見 [FEATURES.md](FEATURES.md)。版本與更新說明見 [Releases](https://github.com/avery-404/KrakenLCD/releases) 與 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 需求
 - Windows 10／11、Python 3.12。
@@ -119,7 +119,7 @@ Web console:
 - **Web console** at `http://127.0.0.1:8780` (localhost only); changes apply about 0.3 s after editing, with a live preview. The UI switches between Chinese and English, and every setting has a one-click reset to default; the Restart button in the header restarts the background program (no UAC prompt).
 - Reconnects after unplugging or sleep; each LCD frame is sent twice and confirmed to avoid ghosting.
 
-See [FEATURES.md](FEATURES.md) for the full comparison with CAM.
+See [FEATURES.md](FEATURES.md) for the full comparison with CAM. Versions and release notes are in [Releases](https://github.com/avery-404/KrakenLCD/releases) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 - Windows 10/11, Python 3.12.
