@@ -4,8 +4,8 @@
 #   一般 PowerShell 執行   → 以一般權限執行（CPU 溫度讀不到，改顯示 CPU 使用率）
 #   系統管理員 PowerShell → 以最高權限執行（可讀 CPU 溫度與即時時脈，建議）
 #   在本程式資料夾內執行：powershell -ExecutionPolicy Bypass -File install_autostart.ps1
-#   加 -Remove 參數則移除排程。
-param([switch]$Remove)
+#   加 -Remove 參數則移除排程；-Python <python.exe 路徑> 指定要用哪一套 Python（install.ps1 會帶入）。
+param([switch]$Remove, [string]$Python)
 
 $TaskName = 'KrakenLCD'                                   # 工作排程名稱
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path   # 本腳本所在資料夾（程式資料夾）
@@ -17,8 +17,8 @@ if ($Remove) {
     return
 }
 
-# 找 pythonw.exe（無主控台視窗的 Python），與目前 PATH 上的 python 同一套
-$py = (Get-Command python -ErrorAction Stop).Source
+# 找 pythonw.exe（無主控台視窗的 Python）：有指定 -Python 就用那一套，否則用目前 PATH 上的 python
+$py = if ($Python) { $Python } else { (Get-Command python -ErrorAction Stop).Source }
 $pyw = Join-Path (Split-Path $py) 'pythonw.exe'
 if (-not (Test-Path $pyw)) { throw "找不到 pythonw.exe：$pyw" }
 
