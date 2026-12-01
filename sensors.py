@@ -25,6 +25,27 @@ _LOG = logging.getLogger("sensors")
 LHM_DLL = os.environ.get("KRAKEN_LHM_DLL", r"H:\FanControl\LibreHardwareMonitorLib.dll")
 # 影子複製的目的地：本程式自己的資料夾（不進 git）
 SHADOW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lhm_lib")
+SHADOW_FAILED = []      # 最近一次影子複製中沒更新成功的檔名（仍在用舊副本），給主程式記錄用
+
+
+def fc_signature(src_dll=None):
+    """
+    Fan Control 資料夾的「指紋」：頂層全部 *.dll 的（小寫檔名、大小、整數秒修改時間）排序清單。
+    監看範圍和 _shadow_copy() 複製的範圍相同（頂層全部 DLL）：LHM 的依賴組件會隨 Fan Control 版本改變，
+    只監看幾個檔容易漏掉；不相關的更新頂多讓本程式多重啟一次（約數秒），代價很小。
+    FanControl.exe 本程式不會載入，所以不列入。
+    讀取失敗（例如更新器正在換檔）回傳 None，呼叫端略過這一輪即可。
+    """
+    try:
+        d = os.path.dirname(src_dll or LHM_DLL)
+        out = []
+        for e in os.scandir(d):
+            if e.is_file() and e.name.lower().endswith(".dll"):
+                st = e.stat()
+                out.append((e.name.lower(), st.st_size, int(st.st_mtime)))
+        return tuple(sorted(out))
+    except OSError:
+        return None
 
 
 def _shadow_copy(src_dll):
@@ -36,6 +57,8 @@ def _shadow_copy(src_dll):
     - 某個副本正被占用（例如舊程序還沒結束）而複製失敗時，保留舊副本繼續用。
     - 整個影子複製失敗（來源不存在、無法建立資料夾）就回傳原路徑，退回舊做法。
     """
+    import time
+    SHADOW_FAILED.clear()
     try:
         src_dir = os.path.dirname(src_dll)
         os.makedirs(SHADOW_DIR, exist_ok=True)
@@ -47,11 +70,18 @@ def _shadow_copy(src_dll):
                 d = os.stat(dst)
                 if d.st_size == s.st_size and int(d.st_mtime) == int(s.st_mtime):
                     continue                                   # 沒變，不必複製
-            try:
-                shutil.copy2(src, dst)
-                copied += 1
-            except OSError as e:
-                _LOG.warning("影子複製 %s 失敗，沿用舊副本：%s", os.path.basename(src), e)
+            # 副本可能還被剛結束的舊程序占著（重新啟動時），最多重試 5 次、每次隔 1 秒
+            for attempt in range(5):
+                try:
+                    shutil.copy2(src, dst)
+                    copied += 1
+                    break
+                except OSError as e:
+                    if attempt == 4:
+                        SHADOW_FAILED.append(os.path.basename(src))
+                        _LOG.warning("影子複製 %s 失敗，沿用舊副本：%s", os.path.basename(src), e)
+                    else:
+                        time.sleep(1.0)
         shadow = os.path.join(SHADOW_DIR, os.path.basename(src_dll))
         if not os.path.exists(shadow):
             raise FileNotFoundError(shadow)

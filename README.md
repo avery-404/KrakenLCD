@@ -36,6 +36,7 @@ LCD 畫面預覽：
 - 已安裝 NZXT CAM（只用來取出字型，使用本程式時請**關閉 CAM**，否則兩邊會互搶裝置）。
 - LCD 介面需要 WinUSB 驅動（安裝過 CAM 通常已具備）。
 - CPU 溫度借用 Fan Control 資料夾內的 `LibreHardwareMonitorLib.dll`。啟動時會把該資料夾的 DLL 複製到 `lhm_lib\`（已 gitignore）再從副本載入，**不直接載入原檔**，否則 Windows 鎖檔會讓 Fan Control 自動更新只做一半而壞掉；可用環境變數 `KRAKEN_LHM_DLL` 指定其他路徑。
+  - Fan Control 更新後會自動重啟：每 10 秒比對 Fan Control 資料夾 DLL 的檔名、大小與修改時間，有變動且約 30 秒內不再變（等更新完成）就自動重新啟動、載入新版副本；LCD 只會中斷約 1.5 秒。重啟原因記在 `fc_restart.log`（不納入版本控制）。
 
 ```
 pip install -r requirements.txt
@@ -126,6 +127,7 @@ See [FEATURES.md](FEATURES.md) for the full comparison with CAM.
 - NZXT CAM installed (only to extract its fonts). **Keep CAM closed** while using this tool, or both will fight over the device.
 - The LCD interface needs the WinUSB driver (usually present once CAM has been installed).
 - CPU temperature uses `LibreHardwareMonitorLib.dll` from the Fan Control folder. On start the DLLs of that folder are copied to `lhm_lib\` (gitignored) and loaded from the copy, never from the original, because Windows file locks would leave Fan Control's self-update half-applied. Set the `KRAKEN_LHM_DLL` environment variable to use another path.
+  - Restarts automatically after Fan Control updates: every 10 seconds it compares the names, sizes and modification times of the DLLs in the Fan Control folder. When they change and then stay the same for about 30 seconds (the update has finished), the program restarts and loads the new copy; the LCD pauses for only about 1.5 seconds. Restarts are logged in `fc_restart.log` (not tracked by git).
 
 ```
 pip install -r requirements.txt
