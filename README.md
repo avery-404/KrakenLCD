@@ -51,6 +51,10 @@ python kraken_lcd.py rgb ff0000   # RGB 一次設成單色
 ```
 寫入裝置需要系統管理員權限；以系統管理員執行也才讀得到 CPU 溫度與即時時脈。
 
+### 診斷與開發工具（`tools/`）
+- `python tools/probe.py`：唯讀檢查水冷連線（HID 能否以共用模式開啟、WinUSB 介面是否存在、韌體版本、液溫與轉速），不改任何設定。畫面或燈光沒反應時先跑這個。
+- 其他腳本（`compare_*.py`、`cam_variants.py`、`fit_text.py`）是開發時用來和 CAM 原廠畫面逐像素比對的，需要本機的 CAM 參考截圖（不在倉庫內），一般使用不需要。
+
 ### 開機自動執行
 以系統管理員身分執行：
 ```
@@ -136,6 +140,10 @@ python kraken_lcd.py status       # liquid temperature, pump/fan speed
 python kraken_lcd.py rgb ff0000   # set all RGB LEDs to one color
 ```
 Writing to the device needs administrator rights; running as administrator also lets it read CPU temperature and live clocks.
+
+### Diagnostic and development tools (`tools/`)
+- `python tools/probe.py`: read-only check of the cooler connection (whether HID opens in shared mode, whether the WinUSB interface exists, firmware version, liquid temperature and speeds). It changes nothing; run it first if the screen or lighting does not respond.
+- The other scripts (`compare_*.py`, `cam_variants.py`, `fit_text.py`) were used during development to compare faces pixel by pixel with CAM's own renders. They need local CAM reference captures that are not in the repository, so normal use does not need them.
 
 ### Autostart
 Run as administrator:
