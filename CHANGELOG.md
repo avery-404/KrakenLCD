@@ -3,7 +3,7 @@
 版本號採用 [語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修訂`。1.0 之前，次版本代表新增功能，修訂代表修正。
 Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). Before 1.0, MINOR adds features and PATCH fixes bugs.
 
-## [未發布 / Unreleased]
+## [0.2.0] - 2026-12-01
 
 ### 中文
 - 新增一鍵安裝腳本 `install.ps1`：找 Python、安裝相依套件、取出 CAM 字型、檢查水冷／CAM／Fan Control、建立開機自動執行。
@@ -33,4 +33,5 @@ First release.
 - Runs alongside Fan Control: no speed commands; CPU temperature finds Fan Control automatically and loads its DLLs from a copy (`lhm_lib\`) so Fan Control's files are never locked; after Fan Control updates, the program restarts on its own to load the new DLLs.
 - Diagnostic tool `tools/probe.py`.
 
+[0.2.0]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.0
 [0.1.0]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.1.0
