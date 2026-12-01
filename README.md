@@ -35,7 +35,7 @@ LCD 畫面預覽：
 - NZXT Kraken 2024 Plus（USB `1E71:3014`）。其他型號未測試。
 - 已安裝 NZXT CAM（只用來取出字型，使用本程式時請**關閉 CAM**，否則兩邊會互搶裝置）。
 - LCD 介面需要 WinUSB 驅動（安裝過 CAM 通常已具備）。
-- CPU 溫度借用 Fan Control 資料夾內的 `LibreHardwareMonitorLib.dll`。
+- CPU 溫度借用 Fan Control 資料夾內的 `LibreHardwareMonitorLib.dll`。啟動時會把該資料夾的 DLL 複製到 `lhm_lib\`（已 gitignore）再從副本載入，**不直接載入原檔**，否則 Windows 鎖檔會讓 Fan Control 自動更新只做一半而壞掉；可用環境變數 `KRAKEN_LHM_DLL` 指定其他路徑。
 
 ```
 pip install -r requirements.txt
@@ -121,7 +121,7 @@ See [FEATURES.md](FEATURES.md) for the full comparison with CAM.
 - NZXT Kraken 2024 Plus (USB `1E71:3014`). Other models are untested.
 - NZXT CAM installed (only to extract its fonts). **Keep CAM closed** while using this tool, or both will fight over the device.
 - The LCD interface needs the WinUSB driver (usually present once CAM has been installed).
-- CPU temperature uses `LibreHardwareMonitorLib.dll` from the Fan Control folder.
+- CPU temperature uses `LibreHardwareMonitorLib.dll` from the Fan Control folder. On start the DLLs of that folder are copied to `lhm_lib\` (gitignored) and loaded from the copy, never from the original, because Windows file locks would leave Fan Control's self-update half-applied. Set the `KRAKEN_LHM_DLL` environment variable to use another path.
 
 ```
 pip install -r requirements.txt
