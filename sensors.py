@@ -7,7 +7,7 @@ sensors.py：讀取要顯示在 LCD 上的數值
 - GPU 溫度／使用率：NVIDIA NVML（pynvml，不需管理員）
 - CPU 溫度：LibreHardwareMonitorLib（借用 Fan Control 資料夾內的 DLL；需以管理員執行，
   否則溫度為 None，會自動退回顯示 CPU 使用率）
-  注意：不可直接從 H:/FanControl 載入 DLL。被本程式載入的 DLL 會被鎖住，Fan Control 自動更新時
+  注意：不可直接從 Fan Control 資料夾載入 DLL。被本程式載入的 DLL 會被鎖住，Fan Control 自動更新時
   換不掉，更新只完成一半、之後啟動就報錯（2026-12-01 V285→V287 實際發生過）。所以啟動時先把
   Fan Control 頂層的全部 DLL「影子複製」到本資料夾的 lhm_lib/，再從副本載入。
 - CPU 使用率：psutil
@@ -21,8 +21,50 @@ import sys
 
 _LOG = logging.getLogger("sensors")
 
-# Fan Control 內附的 LibreHardwareMonitorLib.dll 位置（可用環境變數覆寫）
-LHM_DLL = os.environ.get("KRAKEN_LHM_DLL", r"H:\FanControl\LibreHardwareMonitorLib.dll")
+LHM_NAME = "LibreHardwareMonitorLib.dll"
+
+
+def find_lhm_dll():
+    """
+    找 Fan Control 內附的 LibreHardwareMonitorLib.dll，找不到回傳 None（CPU 溫度改顯示使用率）。
+    依序：
+      1. 環境變數 KRAKEN_LHM_DLL（使用者指定，照用）
+      2. 正在執行的 FanControl.exe 所在資料夾（最準，不管裝在哪）
+      3. 每個本機硬碟的常見位置：X:\\FanControl、X:\\Program Files\\FanControl、X:\\Program Files (x86)\\FanControl
+         （開機時本程式可能比 Fan Control 早啟動，所以要有這一步）
+    只讀路徑與行程名稱，不開啟、不載入任何 Fan Control 檔案。
+    """
+    env = os.environ.get("KRAKEN_LHM_DLL")
+    if env:
+        return env
+    try:
+        import psutil
+        for p in psutil.process_iter(["name", "exe"]):
+            if (p.info.get("name") or "").lower() == "fancontrol.exe" and p.info.get("exe"):
+                cand = os.path.join(os.path.dirname(p.info["exe"]), LHM_NAME)
+                if os.path.isfile(cand):
+                    return cand
+    except Exception:
+        pass
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        mask = k32.GetLogicalDrives()
+        for i in range(26):
+            root = "%s:\\" % chr(65 + i)
+            if not mask & (1 << i) or k32.GetDriveTypeW(root) != 3:      # 3 = 本機硬碟（略過光碟、隨身碟、網路磁碟）
+                continue
+            for sub in ("FanControl", r"Program Files\FanControl", r"Program Files (x86)\FanControl"):
+                cand = os.path.join(root, sub, LHM_NAME)
+                if os.path.isfile(cand):
+                    return cand
+    except Exception:
+        pass
+    return None
+
+
+# Fan Control 內附的 LibreHardwareMonitorLib.dll 位置；影子複製與更新監看都以它所在的資料夾為準
+LHM_DLL = find_lhm_dll()
 # 影子複製的目的地：本程式自己的資料夾（不進 git）
 SHADOW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lhm_lib")
 SHADOW_FAILED = []      # 最近一次影子複製中沒更新成功的檔名（仍在用舊副本），給主程式記錄用
@@ -37,7 +79,10 @@ def fc_signature(src_dll=None):
     讀取失敗（例如更新器正在換檔）回傳 None，呼叫端略過這一輪即可。
     """
     try:
-        d = os.path.dirname(src_dll or LHM_DLL)
+        src = src_dll or LHM_DLL
+        if not src:                                  # 沒找到 Fan Control：沒有東西可監看
+            return None
+        d = os.path.dirname(src)
         out = []
         for e in os.scandir(d):
             if e.is_file() and e.name.lower().endswith(".dll"):
@@ -133,8 +178,12 @@ class Sensors:
 
     # ---------- CPU（LibreHardwareMonitor + psutil）----------
     def _init_cpu(self):
+        if not LHM_DLL:
+            _LOG.info("找不到 Fan Control 的 %s（可用環境變數 KRAKEN_LHM_DLL 指定），CPU 溫度不可用", LHM_NAME)
+            return
         try:
             dll = _shadow_copy(LHM_DLL)        # 從副本載入，不鎖 Fan Control 的檔案
+            _LOG.info("CPU 溫度來源：%s（從副本載入）", LHM_DLL)
             d = os.path.dirname(dll)
             os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")   # 原生 DLL（PawnIOLib 等）也從副本找
             if hasattr(os, "add_dll_directory"):
