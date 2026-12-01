@@ -11,3 +11,6 @@ reference/
 
 # 使用者自己的設定（第一次執行時從 config.example.json 複製）
 config.json
+
+# Fan Control DLL 的影子複製（sensors.py 啟動時自動建立）
+lhm_lib/

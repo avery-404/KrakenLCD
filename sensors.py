@@ -7,17 +7,60 @@ sensors.py：讀取要顯示在 LCD 上的數值
 - GPU 溫度／使用率：NVIDIA NVML（pynvml，不需管理員）
 - CPU 溫度：LibreHardwareMonitorLib（借用 Fan Control 資料夾內的 DLL；需以管理員執行，
   否則溫度為 None，會自動退回顯示 CPU 使用率）
+  注意：不可直接從 H:/FanControl 載入 DLL。被本程式載入的 DLL 會被鎖住，Fan Control 自動更新時
+  換不掉，更新只完成一半、之後啟動就報錯（2026-12-01 V285→V287 實際發生過）。所以啟動時先把
+  Fan Control 頂層的全部 DLL「影子複製」到本資料夾的 lhm_lib/，再從副本載入。
 - CPU 使用率：psutil
 每個來源失敗都只回傳 None，不讓整個程式中斷。
 """
+import glob
 import logging
 import os
+import shutil
 import sys
 
 _LOG = logging.getLogger("sensors")
 
 # Fan Control 內附的 LibreHardwareMonitorLib.dll 位置（可用環境變數覆寫）
 LHM_DLL = os.environ.get("KRAKEN_LHM_DLL", r"H:\FanControl\LibreHardwareMonitorLib.dll")
+# 影子複製的目的地：本程式自己的資料夾（不進 git）
+SHADOW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lhm_lib")
+
+
+def _shadow_copy(src_dll):
+    """
+    把 src_dll 所在資料夾頂層的全部 *.dll 複製到 SHADOW_DIR，回傳副本裡的 LHM DLL 路徑。
+    - 只複製頂層全部 DLL：LHM 依賴的組件（HidSharp、System.Memory 等）會隨 Fan Control 版本變，
+      只挑幾個容易漏掉而載入失敗，全部複製最保險（約 80 個檔、幾十 MB，只在有變動時才複製）。
+    - 來源和副本的大小或修改時間不同才重新複製（copy2 保留修改時間，下次比對才會相同）。
+    - 某個副本正被占用（例如舊程序還沒結束）而複製失敗時，保留舊副本繼續用。
+    - 整個影子複製失敗（來源不存在、無法建立資料夾）就回傳原路徑，退回舊做法。
+    """
+    try:
+        src_dir = os.path.dirname(src_dll)
+        os.makedirs(SHADOW_DIR, exist_ok=True)
+        copied = 0
+        for src in glob.glob(os.path.join(src_dir, "*.dll")):
+            dst = os.path.join(SHADOW_DIR, os.path.basename(src))
+            s = os.stat(src)
+            if os.path.exists(dst):
+                d = os.stat(dst)
+                if d.st_size == s.st_size and int(d.st_mtime) == int(s.st_mtime):
+                    continue                                   # 沒變，不必複製
+            try:
+                shutil.copy2(src, dst)
+                copied += 1
+            except OSError as e:
+                _LOG.warning("影子複製 %s 失敗，沿用舊副本：%s", os.path.basename(src), e)
+        shadow = os.path.join(SHADOW_DIR, os.path.basename(src_dll))
+        if not os.path.exists(shadow):
+            raise FileNotFoundError(shadow)
+        if copied:
+            _LOG.info("已從 %s 影子複製 %d 個 DLL 到 %s", src_dir, copied, SHADOW_DIR)
+        return shadow
+    except Exception as e:
+        _LOG.warning("影子複製失敗，改從原路徑載入（會鎖住 Fan Control 的檔案）：%s", e)
+        return src_dll
 
 
 class Sensors:
@@ -61,9 +104,14 @@ class Sensors:
     # ---------- CPU（LibreHardwareMonitor + psutil）----------
     def _init_cpu(self):
         try:
+            dll = _shadow_copy(LHM_DLL)        # 從副本載入，不鎖 Fan Control 的檔案
+            d = os.path.dirname(dll)
+            os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")   # 原生 DLL（PawnIOLib 等）也從副本找
+            if hasattr(os, "add_dll_directory"):
+                os.add_dll_directory(d)
             import clr  # pythonnet
-            sys.path.append(os.path.dirname(LHM_DLL))
-            clr.AddReference(LHM_DLL)
+            sys.path.append(d)                 # 依賴組件從副本資料夾解析
+            clr.AddReference(dll)
             from LibreHardwareMonitor.Hardware import Computer, HardwareType
             c = Computer()
             c.IsCpuEnabled = True
