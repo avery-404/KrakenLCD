@@ -38,6 +38,14 @@ LCD 畫面預覽：
 - CPU 溫度借用 Fan Control 資料夾內的 `LibreHardwareMonitorLib.dll`。會自動找 Fan Control：先看正在執行的 FanControl.exe 在哪，再找各本機硬碟的 `FanControl`、`Program Files\FanControl`、`Program Files (x86)\FanControl`；找不到時 CPU 溫度改顯示使用率。啟動時會把該資料夾的 DLL 複製到 `lhm_lib\`（已 gitignore）再從副本載入，**不直接載入原檔**，否則 Windows 鎖檔會讓 Fan Control 自動更新只做一半而壞掉；可用環境變數 `KRAKEN_LHM_DLL` 指定其他路徑。
   - Fan Control 更新後會自動重啟：每 10 秒比對 Fan Control 資料夾 DLL 的檔名、大小與修改時間，有變動且約 30 秒內不再變（等更新完成）就自動重新啟動、載入新版副本；LCD 只會中斷約 1.5 秒。重啟原因記在 `fc_restart.log`（不納入版本控制）。
 
+### 安裝
+下載並解壓縮後，以**系統管理員** PowerShell 在程式資料夾內執行：
+```
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+它會找 Python、安裝相依套件、從 CAM 取出字型、檢查水冷／CAM／Fan Control，最後詢問要不要建立開機自動執行（加 `-Autostart` 或 `-NoAutostart` 可略過詢問）。可以重複執行，已完成的步驟會直接略過。
+
+也可以手動安裝：
 ```
 pip install -r requirements.txt
 ```
@@ -129,6 +137,14 @@ See [FEATURES.md](FEATURES.md) for the full comparison with CAM. Versions and re
 - CPU temperature uses `LibreHardwareMonitorLib.dll` from the Fan Control folder, found automatically: first where the running FanControl.exe lives, then `FanControl`, `Program Files\FanControl` and `Program Files (x86)\FanControl` on each local drive. If it is not found, CPU load is shown instead of temperature. On start the DLLs of that folder are copied to `lhm_lib\` (gitignored) and loaded from the copy, never from the original, because Windows file locks would leave Fan Control's self-update half-applied. Set the `KRAKEN_LHM_DLL` environment variable to use another path.
   - Restarts automatically after Fan Control updates: every 10 seconds it compares the names, sizes and modification times of the DLLs in the Fan Control folder. When they change and then stay the same for about 30 seconds (the update has finished), the program restarts and loads the new copy; the LCD pauses for only about 1.5 seconds. Restarts are logged in `fc_restart.log` (not tracked by git).
 
+### Install
+After downloading and extracting, run this from the program folder in an **administrator** PowerShell:
+```
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+It finds Python, installs the dependencies, extracts the fonts from CAM, checks the cooler, CAM and Fan Control, and finally asks whether to set up autostart (pass `-Autostart` or `-NoAutostart` to skip the question). It is safe to run again; finished steps are skipped.
+
+Or install manually:
 ```
 pip install -r requirements.txt
 ```
