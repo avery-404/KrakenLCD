@@ -114,7 +114,8 @@ def _spawn_self(args):
     import subprocess
     if _MUTEX:
         ctypes.windll.kernel32.CloseHandle(_MUTEX)
-    cmd = [sys.executable, os.path.abspath(__file__), "run", "--restarted"]
+    # --old-pid：新程序要等這個舊程序完全結束才載入 DLL 副本（舊程序還占著副本時會複製失敗）
+    cmd = [sys.executable, os.path.abspath(__file__), "run", "--restarted", "--old-pid", str(os.getpid())]
     if args.mode:
         cmd += ["--mode", args.mode]
     if args.verbose:
@@ -128,6 +129,69 @@ def _spawn_self(args):
         # 備援：交給工作排程（以最高權限執行；目前這個程序即將結束，所以排程不會被「已在執行」擋下）
         _LOG.warning("重新啟動失敗（%s），改用工作排程啟動", e)
         subprocess.run(["schtasks", "/Run", "/TN", "KrakenLCD"], capture_output=True)
+
+
+# ---------- Fan Control 更新後自動重啟 ----------
+FC_POLL_S = 10            # 多久比對一次 Fan Control 資料夾的指紋
+FC_STABLE_POLLS = 3       # 指紋和啟動時不同、且連續這麼多次都一樣（約 30 秒，等更新器換完檔）才重啟
+FC_RESTART_LOG = os.path.join(HERE, "fc_restart.log")   # 重啟原因紀錄（不進 git）
+
+
+def _fc_log(msg):
+    """把 Fan Control 監看的事件寫進 fc_restart.log（含時間與 PID），同時寫進主紀錄。"""
+    _LOG.info(msg)
+    try:
+        with open(FC_RESTART_LOG, "a", encoding="utf-8") as f:
+            f.write("%s PID %d %s\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), msg))
+    except OSError:
+        pass
+
+
+def fc_update_watch_thread(baseline):
+    """
+    背景執行緒：Fan Control 更新後，sensors 已載入的是舊版 DLL 副本，新版要重新啟動才會載入。
+    每 FC_POLL_S 秒取一次指紋；和啟動時（baseline）不同、且連續 FC_STABLE_POLLS 次都相同才重啟，
+    避免更新器換檔途中就重啟。重啟走既有的 _request_restart()（主迴圈收尾後由 _spawn_self 開新程序），
+    新程序會重新取 baseline，所以不會一直重啟。任何例外都記下來並繼續監看，執行緒不會默默結束。
+    """
+    from sensors import fc_signature
+
+    def nap(sec):
+        """分段睡；程式正常結束時很快跳出（回傳 False）。已要求重啟時不跳出，才能在重啟卡住時記錄並重試。"""
+        for _ in range(int(sec * 10)):
+            if _stop and not _restart:
+                return False
+            time.sleep(0.1)
+        return True
+
+    last, same = None, 0
+    while nap(FC_POLL_S):
+        try:
+            cur = fc_signature()
+            if cur is None:                         # 更新途中讀不到：略過這一輪
+                continue
+            if baseline is None:                    # 啟動時讀不到 Fan Control：以第一次讀到的為準
+                baseline = cur
+                continue
+            if cur == baseline:
+                last, same = None, 0
+                continue
+            same = same + 1 if cur == last else 1
+            last = cur
+            if same < FC_STABLE_POLLS:
+                continue
+            changed = sorted({n for n, _, _ in set(cur) ^ set(baseline)})
+            _fc_log("Fan Control 檔案有變動，重新啟動以載入新版 DLL：%s%s（共 %d 個）"
+                    % ("、".join(changed[:5]), "…" if len(changed) > 5 else "", len(changed)))
+            _request_restart()
+            # 正常情況下主迴圈幾秒內就結束、程序換新，這個執行緒會跟著舊程序消失。
+            # 60 秒後還在＝重啟卡住：記錄下來並重新計時，約 30 秒後會再要求一次。
+            if not nap(60):
+                return
+            _fc_log("重新啟動沒有完成（主迴圈 60 秒內沒有結束），稍後再試")
+            last, same = None, 0
+        except Exception as e:
+            _fc_log("Fan Control 更新監看出錯（繼續監看）：%r" % (e,))
 
 
 # ---------- 讀值 ----------
@@ -381,10 +445,15 @@ class RgbThread(threading.Thread):
 # ---------- 主迴圈 ----------
 def run_loop(args):
     """連線 → 依模式送 LCD 畫面並更新 RGB；出錯（拔線、睡眠喚醒）就重連；config.json 變更即時套用。"""
-    from sensors import Sensors
+    from sensors import Sensors, fc_signature, SHADOW_FAILED
     import webui
 
+    fc_baseline = fc_signature()                # 必須在 Sensors() 影子複製之前取，才能判斷之後有沒有更新過
     sensors = SensorHub(Sensors())
+    if SHADOW_FAILED:                           # 有副本沒換成新版：記下來，方便事後查
+        _fc_log("警告：DLL 副本沒更新成功，仍在用舊版：%s" % "、".join(SHADOW_FAILED[:5]))
+    threading.Thread(target=fc_update_watch_thread, args=(fc_baseline,), daemon=True,
+                     name="fc-update-watch").start()
     state = webui.SharedState()
     state.on_restart = _request_restart         # 網頁控制台「重新啟動」按鈕
     webui.start(CONFIG_PATH, state, sensors, lambda f, c: preview_face(f, c, sensors, state.status),
@@ -661,6 +730,7 @@ def main():
     ap.add_argument("--mode", help="run 時臨時覆寫 config.json 的 mode")
     ap.add_argument("-v", "--verbose", action="store_true", help="輸出除錯訊息")
     ap.add_argument("--restarted", action="store_true", help="（內部用）由網頁控制台重新啟動時帶入，會等舊程序結束")
+    ap.add_argument("--old-pid", type=int, help="（內部用）重新啟動時舊程序的 PID，等它結束才載入 DLL 副本")
     args = ap.parse_args()
     setup_logging(args.verbose)
     ensure_config()          # 主迴圈會先查 config.json 的修改時間，所以啟動時就要確保檔案存在
@@ -677,6 +747,11 @@ def main():
         if _MUTEX is None:
             _LOG.error("已有另一個 kraken_lcd run 在執行，本次結束")
             sys.exit(1)
+        if args.old_pid:                            # 等舊程序完全結束（最多 15 秒），它占著的 DLL 副本才換得掉
+            h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, args.old_pid)   # SYNCHRONIZE
+            if h:
+                ctypes.windll.kernel32.WaitForSingleObject(h, 15000)
+                ctypes.windll.kernel32.CloseHandle(h)
         signal.signal(signal.SIGINT, _on_signal)
         signal.signal(signal.SIGTERM, _on_signal)
         try:

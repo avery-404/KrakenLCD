@@ -14,3 +14,6 @@ config.json
 
 # Fan Control DLL 的影子複製（sensors.py 啟動時自動建立）
 lhm_lib/
+
+# Fan Control 更新後自動重啟的紀錄
+fc_restart.log
