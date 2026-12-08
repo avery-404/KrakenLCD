@@ -10,6 +10,7 @@ sensors.py：讀取要顯示在 LCD 上的數值
   注意：不可直接從 Fan Control 資料夾載入 DLL。被本程式載入的 DLL 會被鎖住，Fan Control 自動更新時
   換不掉，更新只完成一半、之後啟動就報錯（2026-12-01 V285→V287 實際發生過）。所以啟動時先把
   Fan Control 頂層的全部 DLL「影子複製」到本資料夾的 lhm_lib/，再從副本載入。
+  Fan Control 有 .NET Framework 4.8 與 .NET 10 兩種版本，_load_runtime() 會選對應的 .NET 來載入。
 - CPU 使用率：psutil
 每個來源失敗都只回傳 None，不讓整個程式中斷。
 """
@@ -22,6 +23,8 @@ import sys
 _LOG = logging.getLogger("sensors")
 
 LHM_NAME = "LibreHardwareMonitorLib.dll"
+# .NET 10 版 Fan Control 才有的執行階段設定檔；4.8 版沒有，用它分辨是哪一種版本
+RUNTIME_CONFIG = "FanControl.runtimeconfig.json"
 
 
 def find_lhm_dll():
@@ -95,11 +98,14 @@ def fc_signature(src_dll=None):
 
 def _shadow_copy(src_dll):
     """
-    把 src_dll 所在資料夾頂層的全部 *.dll 複製到 SHADOW_DIR，回傳副本裡的 LHM DLL 路徑。
+    把 src_dll 所在資料夾頂層的全部 *.dll（和 RUNTIME_CONFIG，有的話）複製到 SHADOW_DIR，
+    回傳副本裡的 LHM DLL 路徑。
     - 只複製頂層全部 DLL：LHM 依賴的組件（HidSharp、System.Memory 等）會隨 Fan Control 版本變，
       只挑幾個容易漏掉而載入失敗，全部複製最保險（約 80 個檔、幾十 MB，只在有變動時才複製）。
     - 來源和副本的大小或修改時間不同才重新複製（copy2 保留修改時間，下次比對才會相同）。
     - 某個副本正被占用（例如舊程序還沒結束）而複製失敗時，保留舊副本繼續用。
+    - 來源已經沒有的舊副本會刪掉：Fan Control 在 4.8 版與 .NET 10 版之間更換時，舊版多出來的
+      System.*.dll 或設定檔留著，會被誤載或選錯 .NET。
     - 整個影子複製失敗（來源不存在、無法建立資料夾）就回傳原路徑，退回舊做法。
     """
     import time
@@ -108,7 +114,11 @@ def _shadow_copy(src_dll):
         src_dir = os.path.dirname(src_dll)
         os.makedirs(SHADOW_DIR, exist_ok=True)
         copied = 0
-        for src in glob.glob(os.path.join(src_dir, "*.dll")):
+        sources = glob.glob(os.path.join(src_dir, "*.dll"))
+        config = os.path.join(src_dir, RUNTIME_CONFIG)
+        if os.path.isfile(config):
+            sources.append(config)
+        for src in sources:
             dst = os.path.join(SHADOW_DIR, os.path.basename(src))
             s = os.stat(src)
             if os.path.exists(dst):
@@ -130,12 +140,46 @@ def _shadow_copy(src_dll):
         shadow = os.path.join(SHADOW_DIR, os.path.basename(src_dll))
         if not os.path.exists(shadow):
             raise FileNotFoundError(shadow)
+        # 刪掉來源已經沒有的舊副本（只動 SHADOW_DIR 裡的 DLL 與設定檔）
+        keep = {os.path.basename(x).lower() for x in sources}
+        removed = 0
+        for name in os.listdir(SHADOW_DIR):
+            low = name.lower()
+            if low in keep or not (low.endswith(".dll") or low == RUNTIME_CONFIG.lower()):
+                continue
+            try:
+                os.remove(os.path.join(SHADOW_DIR, name))
+                removed += 1
+            except OSError as e:                               # 被占用刪不掉：留著，下次啟動再試
+                _LOG.warning("刪除舊副本 %s 失敗：%s", name, e)
+        if removed:
+            _LOG.info("已刪除 %d 個 Fan Control 已經沒有的舊副本", removed)
         if copied:
-            _LOG.info("已從 %s 影子複製 %d 個 DLL 到 %s", src_dir, copied, SHADOW_DIR)
+            _LOG.info("已從 %s 影子複製 %d 個檔案到 %s", src_dir, copied, SHADOW_DIR)
         return shadow
     except Exception as e:
         _LOG.warning("影子複製失敗，改從原路徑載入（會鎖住 Fan Control 的檔案）：%s", e)
         return src_dll
+
+
+def _load_runtime(lib_dir):
+    """
+    依 lib_dir（影子副本資料夾）的內容選擇 pythonnet 要用的 .NET，必須在 import clr 之前呼叫：
+      - 有 RUNTIME_CONFIG：.NET 10 版 Fan Control，用 coreclr（需安裝設定檔指定的 .NET 桌面執行階段）
+      - 沒有：.NET Framework 4.8 版，用 Windows 內建的 netfx
+    每個程序只能選一次；Fan Control 換版本時 DLL 也會變，更新監看會自動重新啟動本程式。
+    回傳執行階段名稱，給記錄用。
+    """
+    import pythonnet
+    config = os.path.join(lib_dir, RUNTIME_CONFIG)
+    if os.path.isfile(config):
+        try:
+            pythonnet.load("coreclr", runtime_config=config)
+        except Exception as e:
+            raise RuntimeError("無法啟動 .NET（coreclr），請確認已安裝 Fan Control 需要的 .NET 桌面執行階段：%s" % e) from e
+        return "coreclr"
+    pythonnet.load("netfx")
+    return "netfx"
 
 
 class Sensors:
@@ -183,8 +227,9 @@ class Sensors:
             return
         try:
             dll = _shadow_copy(LHM_DLL)        # 從副本載入，不鎖 Fan Control 的檔案
-            _LOG.info("CPU 溫度來源：%s（從副本載入）", LHM_DLL)
             d = os.path.dirname(dll)
+            runtime = _load_runtime(d)         # 要在 import clr 之前選好 .NET
+            _LOG.info("CPU 溫度來源：%s（從副本載入，%s）", LHM_DLL, runtime)
             os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")   # 原生 DLL（PawnIOLib 等）也從副本找
             if hasattr(os, "add_dll_directory"):
                 os.add_dll_directory(d)

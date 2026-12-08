@@ -3,6 +3,16 @@
 版本號採用 [語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修訂`。1.0 之前，次版本代表新增功能，修訂代表修正。
 Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). Before 1.0, MINOR adds features and PATCH fixes bugs.
 
+## [未發布 / Unreleased]
+
+### 中文
+- 修正：Fan Control 換成 .NET 10 版後讀不到 CPU 溫度。現在會自動判斷 Fan Control 是 .NET Framework 4.8 版還是 .NET 10 版，用對應的 .NET 載入。
+- 修正：`lhm_lib\` 會刪掉 Fan Control 已經沒有的舊 DLL，避免換版本後誤載。
+
+### English
+- Fixed: CPU temperature was unavailable with the .NET 10 build of Fan Control. The program now detects whether Fan Control is the .NET Framework 4.8 or the .NET 10 build and loads it with the matching runtime.
+- Fixed: DLLs that Fan Control no longer ships are removed from `lhm_lib\`, so they cannot be loaded by mistake after switching builds.
+
 ## [0.2.0] - 2026-12-01
 
 ### 中文
