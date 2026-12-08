@@ -3,7 +3,7 @@
 版本號採用 [語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修訂`。1.0 之前，次版本代表新增功能，修訂代表修正。
 Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). Before 1.0, MINOR adds features and PATCH fixes bugs.
 
-## [未發布 / Unreleased]
+## [0.2.1] - 2026-12-08
 
 ### 中文
 - 修正：Fan Control 換成 .NET 10 版後讀不到 CPU 溫度。現在會自動判斷 Fan Control 是 .NET Framework 4.8 版還是 .NET 10 版，用對應的 .NET 載入。
@@ -43,5 +43,6 @@ First release.
 - Runs alongside Fan Control: no speed commands; CPU temperature finds Fan Control automatically and loads its DLLs from a copy (`lhm_lib\`) so Fan Control's files are never locked; after Fan Control updates, the program restarts on its own to load the new DLLs.
 - Diagnostic tool `tools/probe.py`.
 
+[0.2.1]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.1
 [0.2.0]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.0
 [0.1.0]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.1.0
