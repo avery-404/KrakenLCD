@@ -582,10 +582,20 @@ def run_loop(args):
                         cur = engine.sent if engine else 0
                         rgb_n = cur - st["rgb0"] if st.get("eng") is engine else cur
                         aud = getattr(engine, "audio", None) if engine else None
-                        _LOG.info("效能：LCD %d 張（平均 %.0f ms、最長 %.0f ms，累計重送 %d），RGB %.1f 格/秒，主迴圈最長 %.0f ms%s",
+                        # RGB 說明：韌體燈效只在套用時送一次（之後由韌體自己跑，格數接近 0 是正常的）；
+                        # 逐格燈效（音樂、溫度、自訂每顆）上限每秒 2.5 格，畫面沒變時每 5 秒才重送一次
+                        if engine is None or not engine.enabled:
+                            rgb_kind = "不控制"
+                        elif engine.hw_packet() is not None:
+                            rgb_kind = "韌體燈效"
+                        else:
+                            rgb_kind = "逐格送出最長 %.0f ms" % (1000 * engine.send_max)
+                        _LOG.info("效能：LCD %d 張（平均 %.0f ms、最長 %.0f ms，累計重送 %d），RGB %.1f 格/秒（%s），主迴圈最長 %.0f ms%s",
                                   st["lcd"], 1000 * st["lcd_s"] / max(1, st["lcd"]), 1000 * st["lcd_max"],
-                                  k.frame_retries, rgb_n / el, 1000 * st["loop_max"],
+                                  k.frame_retries, rgb_n / el, rgb_kind, 1000 * st["loop_max"],
                                   "，音訊擷取因沒聲音累計重開 %d 次" % aud.reopens if aud is not None else "")
+                        if engine:
+                            engine.send_max = 0.0
                         st = {"t": time.time(), "lcd": 0, "lcd_s": 0.0, "lcd_max": 0.0, "loop_max": 0.0,
                               "rgb0": engine.sent if engine else 0, "eng": engine}
 

@@ -11,8 +11,9 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - 效能：和上一張完全相同的畫面不再重送（例如數位時鐘一分鐘才變一次），仍每 10 秒重送一次，防止裝置自己重置後畫面消失。`config.json` 可用 `"lcd_resend_s"` 調整秒數，設 `0` 恢復每次都送。
 - 效能：CPU 溫度、使用率、時脈共用同一次 LibreHardwareMonitor 更新（0.5 秒內只讀一次），不再每個讀值各讀一次。
 - 效能：音訊燈效在沒有聲音時，重開擷取的間隔從固定 5 秒逐次拉長到最多 60 秒（有聲音就恢復），減少反覆重新初始化音訊裝置。換預設裝置、拔插裝置照常即時切換。
-- 每分鐘的效能紀錄多記一項「音訊擷取因沒聲音累計重開次數」（使用音訊燈效時）。
-- 新增 `tests/`：`python -m unittest discover -s tests` 檢查新寫法和原本的繪圖結果逐像素相同。
+- RGB：LCD 傳圖時只在每一次完整傳輸期間佔住裝置，雙送與重送之間會讓 RGB 先送。逐格燈效（音樂、溫度、自訂每顆）最久只等一次傳圖（原本雙送時要等兩次），比較不會一頓一頓。韌體燈效本來就由韌體自己跑，不受影響。
+- 每分鐘的效能紀錄多記兩項：使用音訊燈效時「音訊擷取因沒聲音累計重開次數」，以及 RGB 是韌體燈效還是逐格送出、逐格送出時一格最久花多少毫秒。
+- 新增 `tests/`：`python -m unittest discover -s tests` 檢查新寫法和原本的繪圖結果逐像素相同，以及 RGB 不會插進 LCD 傳圖中間、最多只等一次傳圖。
 
 ### English
 - Security: web console POST requests (save settings, restart, upload) now check Origin, so other websites cannot change settings or write files in the background.
@@ -20,8 +21,9 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - Performance: a frame identical to the previous one is no longer re-sent (for example, the digital clock only changes once a minute). It is still re-sent every 10 seconds in case the device resets. Set `"lcd_resend_s"` in `config.json` to change this, or `0` to send every frame as before.
 - Performance: CPU temperature, load and clock now share one LibreHardwareMonitor update (at most once every 0.5 s) instead of one update per reading.
 - Performance: while nothing is playing, the audio effects now back off reopening the capture from every 5 s up to every 60 s (back to 5 s once sound returns), so the audio devices are not re-initialised over and over. Changes of the default device and plugging or unplugging devices are still picked up right away.
-- The per-minute performance log line now includes how many times the audio capture was reopened because of silence (when an audio effect is in use).
-- New `tests/`: `python -m unittest discover -s tests` checks that the new drawing code produces exactly the same pixels as before.
+- RGB: an LCD frame now holds the device only during each complete transfer, and lets RGB go first between the two copies of a double-sent frame and between retries. Per-frame effects (audio, temperature, custom per-LED colours) wait for at most one transfer instead of two, so they stutter less. Firmware effects are animated by the device itself and are unaffected.
+- The per-minute performance log line now includes how many times the audio capture was reopened because of silence (when an audio effect is in use), whether RGB is a firmware effect or sent frame by frame, and the longest time one RGB frame took to send.
+- New `tests/`: `python -m unittest discover -s tests` checks that the new drawing code produces exactly the same pixels as before, and that RGB never cuts into an LCD transfer and waits for at most one.
 
 ## [0.2.1] - 2026-12-08
 

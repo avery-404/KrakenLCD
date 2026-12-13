@@ -379,6 +379,7 @@ class RgbEngine:
             self.rand, self.stars, self.candle = prev.rand, prev.stars, prev.candle
         self.temp = None
         self.sent = 0                       # 已送出的格數（效能統計用）
+        self.send_max = 0.0                 # 逐格送出時一格最久花幾秒（含等 LCD 傳圖放開裝置鎖），每分鐘由主迴圈歸零
         self.hw_sent = False                # 韌體燈效封包是否已送出（每個引擎只送一次）
 
     @property
@@ -585,7 +586,9 @@ class RgbEngine:
         fr = self.frame(now, status)
         if fr == self.last_frame and now - self.last_send < 5.0:
             return
+        t0 = time.monotonic()
         send_frame(dev, fr, int(self.cfg.get("channel_mask", 1)))
+        self.send_max = max(self.send_max, time.monotonic() - t0)
         self.last_frame, self.last_send = fr, now
         self.sent += 1
 

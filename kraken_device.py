@@ -36,6 +36,7 @@ LCD_SIZE = (240, 240)
 _BULK_MAGIC = [0x12, 0xFA, 0x01, 0xE8, 0xAB, 0xCD, 0xEF, 0x98, 0x76, 0x54, 0x32, 0x10]
 _BULK_CHUNK = 1024 * 1024 * 2  # 一次 bulk 寫入的最大長度
 FRAME_SETTLE_S = 0.03   # 畫面資料傳完到送「結束」之間的等待（秒），避免畫面撕裂
+RGB_YIELD_S = 0.002     # 兩次傳圖之間讓出裝置鎖的時間（秒），讓 RGB 執行緒有機會送一格
 REPLY_TIMEOUT_MS = 100  # 等待指令回應的上限（毫秒）。liquidctl 預設 5000ms，裝置沒回時會讓主迴圈卡 5 秒
 
 
@@ -305,16 +306,23 @@ class KrakenLCD:
         """
         info = [0x06, 0x00, 0x00, 0x00] + list(len(data).to_bytes(4, "little"))
         times = 2 if (self._first_frame or double) else 1
-        with self.lock:                                   # 整段傳圖期間不讓 RGB 執行緒插入封包
-            for _ in range(times):
-                for attempt in range(3):
+        for _ in range(times):
+            for attempt in range(3):
+                # 裝置鎖只包住「一次完整傳輸」（開始→資料→結束→回應），不包住整段雙送與重送：
+                # 傳到一半被插入 HID 指令才會疊圖，兩次完整傳輸之間讓 RGB 執行緒送一格不影響畫面。
+                # 舊寫法整段持有鎖，雙送（加上重送）時 RGB 最久要等兩三次傳圖，燈效因此一頓一頓。
+                with self.lock:
                     ok, end = self._send_frame_once(data, info)
-                    if ok:
-                        break
-                    self.frame_retries += 1
-                    if self.frame_retries <= 20 or self.frame_retries % 50 == 0:   # 只記前幾次，避免洗版
-                        _LOG.warning("LCD 傳圖未確認（第 %d 次重送，累計 %d），結束回應：%s", attempt + 1,
-                                     self.frame_retries, None if end is None else list(end[:24]))
+                # Python 的鎖不保證先來先得：放開後馬上再拿，等著的 RGB 執行緒幾乎搶不到。
+                # 停 RGB_YIELD_S 讓它先送（雙送每張多約 2 ms，可忽略）
+                time.sleep(RGB_YIELD_S)
+                if ok:
+                    break
+                self.frame_retries += 1
+                if self.frame_retries <= 20 or self.frame_retries % 50 == 0:   # 只記前幾次，避免洗版
+                    _LOG.warning("LCD 傳圖未確認（第 %d 次重送，累計 %d），結束回應：%s", attempt + 1,
+                                 self.frame_retries, None if end is None else list(end[:24]))
+        with self.lock:
             self._first_frame = False
             self.frames_sent += 1
             self._drain()
