@@ -728,37 +728,52 @@ def cmd_rgb_test():
         print("結束：全部白色")
 
 
-RGB_FPS_STEPS = (2.5, 4, 6, 10, 15, 20)     # rgb-fps 依序測的每秒格數
-RGB_FPS_STEP_S = 6.0                        # 每個速率測幾秒
+# rgb-fps 依序測的 (送法, 每秒格數)。
+# "direct"：逐格燈效平常用的 Direct 封包（0x22 0x10 資料＋0x22 0xA0 套用）。
+#   2026-12-13 實測每秒 2.5 格會動、4 格以上完全不動（不是閃得不穩），看起來是韌體要等封包停一陣子才套用，
+#   所以在 2.5～4 之間細分，找最小可接受間隔。
+# "fixed"：韌體「固定顏色」燈效封包（0x2A 0x04，模式 0x00），一次設整圈同一色。
+#   音樂低音（Audio Bass）本來就是整圈同一色；若這種封包能送得比較快，就可改用它（rgb.audio_bass_hw）。
+RGB_FPS_STEPS = (("direct", 2.5), ("direct", 2.8), ("direct", 3.0), ("direct", 3.3), ("direct", 3.6),
+                 ("fixed", 2.5), ("fixed", 4), ("fixed", 6), ("fixed", 10), ("fixed", 20))
+RGB_FPS_STEP_S = 6.0                        # 每段測幾秒
+_RGB_FPS_NAMES = {"direct": "逐格封包", "fixed": "韌體固定色封包"}
+
+
+def _rgb_fps_send(k, how, color):
+    if how == "fixed":
+        pkt = rgb.build_hw_packet("fixed", rgb.HW_MODES["fixed"], {"brightness": 100}, [color])
+        rgb.send_hw(k, pkt)
+    else:
+        rgb.send_frame(k, [color] * rgb.LED_COUNT)
 
 
 def cmd_rgb_fps():
     """
     實測逐格燈效（音樂、溫度、自訂每顆）在這台水冷上最快能到每秒幾格。
     請先停掉背景程式（Stop-ScheduledTask KrakenLCD），讓 LCD 傳圖不干擾測試。
-    每個速率紅藍交替送 RGB_FPS_STEP_S 秒：看得到穩定的紅藍快速閃爍＝跟得上；
-    卡在同一色、閃一下停一下、或變得很慢＝這個速率已超過裝置能處理的上限。
+    每段紅藍交替送 RGB_FPS_STEP_S 秒：看得到紅藍快速交替＝跟得上；
+    完全不變色、或閃一下停一下＝這種送法在這個速率已經超過裝置能處理的上限。
     另外印出每格 HID 寫入花的時間（毫秒），看是不是寫入本身就慢。
     """
     with KrakenLCD(need_bulk=False) as k:
-        red, blue = [(255, 0, 0)] * rgb.LED_COUNT, [(0, 0, 255)] * rgb.LED_COUNT
-        for fps in RGB_FPS_STEPS:
-            print("每秒 %s 格（%d 秒）：應看到紅藍交替閃爍，每秒閃 %s 次" % (fps, RGB_FPS_STEP_S, fps))
+        red, blue = (255, 0, 0), (0, 0, 255)
+        for n, (how, fps) in enumerate(RGB_FPS_STEPS, 1):
+            print("第 %d 段｜%s｜每秒 %s 格（%d 秒）：應看到紅藍交替" % (n, _RGB_FPS_NAMES[how], fps, RGB_FPS_STEP_S))
             period, t_end, i, cost = 1.0 / fps, time.monotonic() + RGB_FPS_STEP_S, 0, []
             nxt = time.monotonic()
             while time.monotonic() < t_end:
                 t0 = time.monotonic()
-                rgb.send_frame(k, red if i % 2 == 0 else blue)
+                _rgb_fps_send(k, how, red if i % 2 == 0 else blue)
                 cost.append(time.monotonic() - t0)
                 i += 1
                 nxt += period
                 time.sleep(max(0.0, nxt - time.monotonic()))
             print("  送了 %d 格，每格寫入平均 %.1f ms、最長 %.1f ms" % (
                 len(cost), 1000 * sum(cost) / len(cost), 1000 * max(cost)))
-            rgb.send_frame(k, [(0, 0, 0)] * rgb.LED_COUNT)
+            _rgb_fps_send(k, how, (0, 0, 0))
             time.sleep(1.5)                       # 每段之間全暗 1.5 秒，方便分辨段落
-        print("結束。把「最後一個看得到穩定紅藍閃爍的速率」告訴我；之後可在 config.json 的 rgb 區段設 "
-              "\"stream_max_fps\" 為那個數字。重新啟動背景程式：Start-ScheduledTask KrakenLCD")
+        print("結束。請告訴我哪幾段有紅藍交替（例如：1～3 段、6～8 段）。重新啟動背景程式：Start-ScheduledTask KrakenLCD")
 
 
 def cmd_preview():

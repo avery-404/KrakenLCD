@@ -53,10 +53,13 @@ class FakeDev:
     def __init__(self):
         self.lock = threading.RLock()
         self.frames = []
+        self.hw = []                                  # 韌體燈效封包（0x2A 0x04）
 
     def _write(self, data):
         if data[:2] == [0x22, 0x10]:
             self.frames.append(list(data[4:7]))       # 第一顆 LED 的 G,R,B
+        elif data[:2] == [0x2A, 0x04]:
+            self.hw.append(list(data))
 
 
 def engine(extra=None):
@@ -125,6 +128,35 @@ class StreamCapTest(unittest.TestCase):
         self.assertAlmostEqual(self._count({"stream_max_fps": 8}), 8, delta=0.6)
 
 
+class AudioBassHwTest(unittest.TestCase):
+    """audio_bass_hw：低音燈效改用韌體固定色封包，顏色與亮度正確、速率照上限。"""
+
+    def test_sends_fixed_packets(self):
+        e = engine({"audio_bass_hw": True, "stream_max_fps": 10, "colors": ["#FF8000"], "brightness": 50,
+                    "audio_peak_hold": False})
+        dev = FakeDev()
+        t = 0.0
+        while t < 2.0:
+            feed(e.audio, 1.0 if int(t * 10) % 2 == 0 else 0.0)
+            e.tick(dev, 1000.0 + t)
+            t += 0.01
+        self.assertEqual(dev.frames, [])                         # 沒用 Direct 封包
+        self.assertGreaterEqual(len(dev.hw), 15)                 # 每秒約 10 格
+        lit = [p for p in dev.hw if any(p[7:10])]          # 顏色從第 7 byte 開始（模式值、2 byte 速度之後）
+        self.assertTrue(lit)
+        p = lit[0]
+        self.assertEqual(p[4], 0x00)                             # 固定顏色模式
+        self.assertEqual(p[7:10], [64, 128, 0])                  # G,R,B：#FF8000 乘亮度 50%，只乘一次
+
+    def test_default_off(self):
+        e = engine()
+        dev = FakeDev()
+        feed(e.audio, 1.0)
+        e.tick(dev, 1000.0)
+        self.assertEqual(dev.hw, [])
+        self.assertEqual(len(dev.frames), 1)
+
+
 class RgbFpsCommandTest(unittest.TestCase):
     def test_runs_with_fake_device(self):
         import kraken_lcd as K
@@ -141,7 +173,7 @@ class RgbFpsCommandTest(unittest.TestCase):
                 return False
 
         saved = (K.KrakenLCD, K.RGB_FPS_STEPS, K.RGB_FPS_STEP_S, K.time.sleep)
-        K.KrakenLCD, K.RGB_FPS_STEPS, K.RGB_FPS_STEP_S = FakeK, (10, 20), 0.3
+        K.KrakenLCD, K.RGB_FPS_STEPS, K.RGB_FPS_STEP_S = FakeK, (("direct", 10), ("fixed", 20)), 0.3
         K.time.sleep = lambda s: saved[3](min(s, 0.05))
         try:
             out = io.StringIO()
@@ -150,7 +182,8 @@ class RgbFpsCommandTest(unittest.TestCase):
         finally:
             K.KrakenLCD, K.RGB_FPS_STEPS, K.RGB_FPS_STEP_S, K.time.sleep = saved
         self.assertIn("每格寫入平均", out.getvalue())
-        self.assertGreater(len(dev.frames), 6)
+        self.assertGreater(len(dev.frames), 2)
+        self.assertGreater(len(dev.hw), 2)
 
 
 if __name__ == "__main__":

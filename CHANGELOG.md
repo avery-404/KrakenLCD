@@ -12,7 +12,8 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - 效能：CPU 溫度、使用率、時脈共用同一次 LibreHardwareMonitor 更新（0.5 秒內只讀一次），不再每個讀值各讀一次。
 - 效能：音訊燈效在沒有聲音時，重開擷取的間隔從固定 5 秒逐次拉長到最多 60 秒（有聲音就恢復），減少反覆重新初始化音訊裝置。換預設裝置、拔插裝置照常即時切換。
 - RGB：LCD 傳圖時只在每一次完整傳輸期間佔住裝置，雙送與重送之間會讓 RGB 先送。逐格燈效（音樂、溫度、自訂每顆）最久只等一次傳圖（原本雙送時要等兩次），比較不會一頓一頓。韌體燈效本來就由韌體自己跑，不受影響。
-- 新增 `python kraken_lcd.py rgb-fps`：實測逐格燈效（音樂、溫度、自訂每顆）在你的水冷上最快每秒幾格，並印出每格 HID 寫入時間。先停掉常駐程式再跑。
+- 新增 `python kraken_lcd.py rgb-fps`：實測逐格燈效（音樂、溫度、自訂每顆）在你的水冷上最快每秒幾格，並印出每格 HID 寫入時間。另外測韌體「固定顏色」封包能送多快。先停掉常駐程式再跑。
+- 實驗選項 `"audio_bass_hw": true`（預設關）：音訊低音燈效改用韌體固定色封包送，搭配 `"stream_max_fps"` 可能比逐格封包快；請先用 `rgb-fps` 確認。
 - 逐格燈效的速率上限可在 `config.json` 的 `rgb` 區段用 `"stream_max_fps"` 調整（預設 2.5，不變）。網頁控制台換燈效或還原預設時會保留這個設定。
 - 音樂燈效：改取「上一格到現在的最大音量」（峰值保持），兩格之間的鼓點不會被漏掉。`"audio_peak_hold": false` 可恢復只取送出當下的音量。
 - 每分鐘的效能紀錄多記兩項：使用音訊燈效時「音訊擷取因沒聲音累計重開次數」，以及 RGB 是韌體燈效還是逐格送出、逐格送出時一格最久花多少毫秒。
@@ -25,7 +26,8 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - Performance: CPU temperature, load and clock now share one LibreHardwareMonitor update (at most once every 0.5 s) instead of one update per reading.
 - Performance: while nothing is playing, the audio effects now back off reopening the capture from every 5 s up to every 60 s (back to 5 s once sound returns), so the audio devices are not re-initialised over and over. Changes of the default device and plugging or unplugging devices are still picked up right away.
 - RGB: an LCD frame now holds the device only during each complete transfer, and lets RGB go first between the two copies of a double-sent frame and between retries. Per-frame effects (audio, temperature, custom per-LED colours) wait for at most one transfer instead of two, so they stutter less. Firmware effects are animated by the device itself and are unaffected.
-- New `python kraken_lcd.py rgb-fps`: measures how many frames per second per-frame effects (audio, temperature, custom per-LED colours) can reach on your cooler, and prints the HID write time per frame. Stop the runner before using it.
+- New `python kraken_lcd.py rgb-fps`: measures how many frames per second per-frame effects (audio, temperature, custom per-LED colours) can reach on your cooler, and prints the HID write time per frame. It also measures how fast the firmware fixed-colour packet can be sent. Stop the runner before using it.
+- Experimental `"audio_bass_hw": true` (off by default): Audio Bass sends the firmware fixed-colour packet instead of per-frame packets, which together with `"stream_max_fps"` may update faster. Check with `rgb-fps` first.
 - The rate limit for per-frame effects can be set with `"stream_max_fps"` in the `rgb` section of `config.json` (default 2.5, unchanged). The web console keeps this setting when you switch effects or reset to defaults.
 - Audio effects now use the loudest level since the previous frame (peak hold), so beats between two frames are not missed. Set `"audio_peak_hold": false` to use the level at the moment of sending, as before.
 - The per-minute performance log line now includes how many times the audio capture was reopened because of silence (when an audio effect is in use), whether RGB is a firmware effect or sent frame by frame, and the longest time one RGB frame took to send.
