@@ -80,6 +80,22 @@ def _make_handler(cfg_path, state, hub, preview_fn, meta):
                 return False
             return True
 
+        def _same_origin(self):
+            """會改東西的請求（POST）要再檢查 Origin。
+
+            只看 Host 擋不住「別的網站在背景偷送 POST」：瀏覽器送 text/plain 的簡單請求不會先問，
+            Host 仍是 127.0.0.1，設定就會被改掉。瀏覽器送 POST 一定會帶 Origin，
+            所以有 Origin 時必須是本控制台自己的網址；沒有 Origin 的是 curl 等本機工具，照常放行。
+            """
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return True
+            allowed = {f"http://{h}:{self.server.server_address[1]}" for h in ("127.0.0.1", "localhost")}
+            if origin.lower().rstrip("/") in allowed:
+                return True
+            self._send(403, {"error": "forbidden origin"})
+            return False
+
         # ---- GET ----
         def do_GET(self):
             if not self._local_only():
@@ -107,7 +123,7 @@ def _make_handler(cfg_path, state, hub, preview_fn, meta):
 
         # ---- POST ----
         def do_POST(self):
-            if not self._local_only():
+            if not self._local_only() or not self._same_origin():
                 return
             state.last_ui = time.time()
             path = self.path.split("?")[0]
