@@ -248,13 +248,28 @@ class Sensors:
         except Exception as e:
             _LOG.info("LibreHardwareMonitor 無法載入（CPU 溫度不可用）：%s", e)
 
+    CPU_UPDATE_S = 0.5      # LibreHardwareMonitor 的 CPU 讀值多久更新一次（秒）
+
+    def _update_cpu(self):
+        """
+        叫 LibreHardwareMonitor 重新讀 CPU 感測器，但同一段時間內只讀一次。
+        CPU 溫度、使用率、時脈都在同一個 Hardware 底下，一次 Update() 就全部更新（要逐核心讀暫存器，有成本）；
+        原本每讀一個值就 Update() 一次，同一張畫面要 CPU 溫度和時脈時會重複讀。
+        上層 SensorHub 本來就會快取 0.8 秒，所以顯示出來的數值新舊程度不變。
+        """
+        import time
+        now = time.monotonic()
+        if now - getattr(self, "_cpu_updated", -1e9) >= self.CPU_UPDATE_S:
+            self._cpu_hw.Update()
+            self._cpu_updated = now
+
     def cpu_temp(self):
         """優先取 CPU Package，沒有就取 Core Max（AMD 為 Tctl/Tdie）。非管理員時回傳 None。"""
         if self._cpu_hw is None:
             return None
         try:
             from LibreHardwareMonitor.Hardware import SensorType
-            self._cpu_hw.Update()
+            self._update_cpu()
             best = {}
             for s in self._cpu_hw.Sensors:
                 if s.SensorType == SensorType.Temperature and s.Value is not None:
@@ -271,7 +286,7 @@ class Sensors:
         if self._cpu_hw is not None:
             try:
                 from LibreHardwareMonitor.Hardware import SensorType
-                self._cpu_hw.Update()
+                self._update_cpu()
                 for s in self._cpu_hw.Sensors:
                     if s.SensorType == SensorType.Load and s.Name == "CPU Total" and s.Value is not None:
                         return float(s.Value)
@@ -291,7 +306,7 @@ class Sensors:
         if self._cpu_hw is not None:
             try:
                 from LibreHardwareMonitor.Hardware import SensorType
-                self._cpu_hw.Update()
+                self._update_cpu()
                 clocks = [float(s.Value) for s in self._cpu_hw.Sensors
                           if s.SensorType == SensorType.Clock and s.Value is not None
                           and "Core" in s.Name and float(s.Value) > 0]

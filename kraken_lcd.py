@@ -331,10 +331,27 @@ class FacePlayer:
         self.ov = None            # 讀數前景圖層（GIF 背景模式用）
         self.ov_time = 0.0
         self.last_key = None      # 時鐘：上次畫的秒數
+        self.last_data = None     # 上次送出的畫面資料（RGB565），用來略過完全相同的畫面
+        self.last_sent = 0.0      # 上次實際送出的時間
 
     def _send(self, k, img, double=True):
-        """送一張畫面；double=True 時送兩次讓 LCD 兩個緩衝都換成新圖（避免新舊疊圖），GIF 傳 False。"""
-        k.send_frame_rgb565(image_to_rgb565(rotate(img, self.cfg), self.orient), double=double)
+        """
+        送一張畫面；double=True 時送兩次讓 LCD 兩個緩衝都換成新圖（避免新舊疊圖），GIF 傳 False。
+
+        和上一張完全相同的畫面不重送（例如數位時鐘一分鐘只變一次、讀值沒變的資訊圖）：
+        兩個緩衝早就都是這張圖，重送不會改變畫面，只是白花 CPU 和 USB 傳輸。
+        為了防裝置自己重置後畫面消失，最多隔 lcd_resend_s 秒（預設 10 秒）還是會重送一次；
+        設成 0 恢復舊行為（每次都送）。只對 double=True 的畫面生效：
+        GIF 背景每格只送一次，略過會讓兩個緩衝不一致，所以照舊每格都送。
+        """
+        data = image_to_rgb565(rotate(img, self.cfg), self.orient)
+        now = time.time()
+        resend = float(self.cfg.get("lcd_resend_s", 10) or 0)
+        if (double and resend > 0 and not k._first_frame and data == self.last_data
+                and now - self.last_sent < resend):
+            return
+        k.send_frame_rgb565(data, double=double)
+        self.last_data, self.last_sent = data, now
 
     def step(self, k, now, status):
         t, face, cfg = self.t, self.face, self.cfg
@@ -564,9 +581,11 @@ def run_loop(args):
                         # 期間換過燈效時新引擎從 0 起算，不能直接相減（否則會出現負數）
                         cur = engine.sent if engine else 0
                         rgb_n = cur - st["rgb0"] if st.get("eng") is engine else cur
-                        _LOG.info("效能：LCD %d 張（平均 %.0f ms、最長 %.0f ms，累計重送 %d），RGB %.1f 格/秒，主迴圈最長 %.0f ms",
+                        aud = getattr(engine, "audio", None) if engine else None
+                        _LOG.info("效能：LCD %d 張（平均 %.0f ms、最長 %.0f ms，累計重送 %d），RGB %.1f 格/秒，主迴圈最長 %.0f ms%s",
                                   st["lcd"], 1000 * st["lcd_s"] / max(1, st["lcd"]), 1000 * st["lcd_max"],
-                                  k.frame_retries, rgb_n / el, 1000 * st["loop_max"])
+                                  k.frame_retries, rgb_n / el, 1000 * st["loop_max"],
+                                  "，音訊擷取因沒聲音累計重開 %d 次" % aud.reopens if aud is not None else "")
                         st = {"t": time.time(), "lcd": 0, "lcd_s": 0.0, "lcd_max": 0.0, "loop_max": 0.0,
                               "rgb0": engine.sent if engine else 0, "eng": engine}
 

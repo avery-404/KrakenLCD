@@ -167,6 +167,7 @@ class AudioMeter:
     - 任何例外（裝置拔除等）都在 RETRY_S 秒後重試，執行緒不會結束。
     """
     NO_DATA_REOPEN_S = 5.0     # 這麼久完全沒資料就重開擷取
+    NO_DATA_REOPEN_MAX_S = 60.0   # 一直沒聲音時，重開間隔逐次加倍到這個上限（有資料就回到 NO_DATA_REOPEN_S）
     DEVICE_CHECK_S = 2.0       # 每隔這麼久向 Windows 查一次播放裝置（預設是否改變、指定裝置是否拔插）
     QUIET_RECHECK_S = 15.0     # （Windows 查詢失敗時的備援）跟隨預設時，安靜狀態下每隔這麼久重抓預設裝置
     RETRY_S = 2.0              # 出錯後等多久重試
@@ -186,6 +187,8 @@ class AudioMeter:
         self.device = ""                             # 目前擷取的裝置名稱
         self._warned = set()                         # 已警告過「找不到」的指定裝置（同一裝置只警告一次）
         self._target_miss = ""                       # 想用卻在 PortAudio 找不到的裝置（避免每 2 秒重開一次）
+        self._quiet_reopens = 0                      # 連續幾次因為「沒資料」而重開（決定下次等多久）
+        self.reopens = 0                             # 因為沒資料而重開的累計次數（效能紀錄用）
         self.configure(cfg or {})
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -300,12 +303,20 @@ class AudioMeter:
                     self.level = min(1.0, lvn * self.sensitivity)
                     self.bass = min(1.0, bsn * self.sensitivity)
                     last_data = now
+                    self._quiet_reopens = 0                          # 有聲音了：下次沒資料時恢復原本的等待時間
                 else:
                     # 沒有新資料：數值依時間常數淡出，不卡在最後一刻
                     k = math.exp(-(now - last_tick) / self.FADE_S)
                     self.level *= k
                     self.bass *= k
-                    if now - last_data > self.NO_DATA_REOPEN_S:
+                    # WASAPI loopback 在沒有任何聲音播放時本來就不給資料，重開也拿不到；
+                    # 而每次重開都要整個重新初始化 PortAudio（重新列舉全部音訊裝置，有一定成本）。
+                    # 所以一直沒聲音時，重開間隔逐次加倍（5→10→20→40→60 秒），一有資料就恢復 5 秒。
+                    # 換預設裝置、拔插裝置由下面每 DEVICE_CHECK_S 秒的 Windows 查詢處理，不受影響。
+                    wait = min(self.NO_DATA_REOPEN_S * (2 ** self._quiet_reopens), self.NO_DATA_REOPEN_MAX_S)
+                    if now - last_data > wait:
+                        self._quiet_reopens = min(self._quiet_reopens + 1, 16)
+                        self.reopens += 1
                         return
                     time.sleep(0.01)
                 last_tick = now
