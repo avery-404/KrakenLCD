@@ -602,7 +602,11 @@ class RgbEngine:
             if now - self.last_send >= 0.1:                 # 預覽每秒 10 格就夠，不送裝置
                 self.last_frame, self.last_send = self.frame(now, status), now
             return
-        cap = float(self.cfg.get("stream_max_fps", STREAM_MAX_FPS) or STREAM_MAX_FPS)
+        bass_hw = self.cfg.get("effect") == "audio_bass" and bool(self.cfg.get("audio_bass_hw"))
+        if bass_hw:
+            cap = float(self.cfg.get("hw_max_fps", HW_FIXED_MAX_FPS) or HW_FIXED_MAX_FPS)
+        else:
+            cap = float(self.cfg.get("stream_max_fps", STREAM_MAX_FPS) or STREAM_MAX_FPS)
         fps = min(cap, max(0.2, float(self.cfg.get("fps", cap))))
         if now - self.last_send < 1.0 / fps:
             return
@@ -611,9 +615,9 @@ class RgbEngine:
             return
         t0 = time.monotonic()
         mask = int(self.cfg.get("channel_mask", 1))
-        if self.cfg.get("effect") == "audio_bass" and self.cfg.get("audio_bass_hw"):
-            # 實驗選項（預設關）：低音燈效整圈同一色，改用韌體「固定顏色」封包送，
-            # 不受 Direct 封包每秒約 2.5 格的限制（要先用 `kraken_lcd.py rgb-fps` 確認這台能送多快）。
+        if bass_hw:
+            # 選項（預設關）：低音燈效整圈同一色，改用韌體「固定顏色」封包送，
+            # 速率上限 hw_max_fps（預設 HW_FIXED_MAX_FPS），比 Direct 封包的上限高。
             # fr 已乘過亮度，這裡用亮度 100 組封包，免得乘兩次
             send_hw(dev, build_hw_packet("fixed", HW_MODES["fixed"], dict(self.cfg, brightness=100), [fr[0]], mask))
         else:
@@ -665,7 +669,12 @@ HW_STATIC = {0x01: 40, 0x02: 8, 0x04: 1, 0x07: 40}
 
 # Direct 逐格送的速率上限（格／秒）：韌體要等指令停約 0.3 秒才會處理，送太快就完全不更新
 STREAM_MAX_FPS = 2.5   # 2026-11-15 實測：每秒 3 格還會動、4 格以上就卡住；留一點餘裕
-# 2026-12-13 用 rgb-fps 在 LCD 停止時再測一次：2.5 會動、4 以上完全不動，LCD 傳圖不是原因
+# 2026-12-13 用 rgb-fps 在 LCD 停止時再測：2.5／2.8／3.0 正常、3.3 卡頓、3.6 以上完全不動，LCD 傳圖不是原因。
+# 預設仍留 2.5 的餘裕；要更快可在 config.json 的 rgb 區段設 "stream_max_fps": 3
+
+# 韌體「固定顏色」封包（audio_bass_hw）的速率上限：2026-12-13 rgb-fps 實測 2.5／4／6 正常、10 以上完全不動，
+# 留一點餘裕取 5。config.json 的 rgb 區段可用 "hw_max_fps" 覆寫
+HW_FIXED_MAX_FPS = 5.0
 # config.json 的 rgb 區段可用 "stream_max_fps" 覆寫（先用 `kraken_lcd.py rgb-fps` 實測自己的裝置能到多快）
 
 

@@ -598,7 +598,8 @@ function markCurrent(){
 function setEffect(eff){
   const keep = {enable:cfg.rgb.enable, brightness:cfg.rgb.brightness??100, fps:cfg.rgb.fps??20,
                 speed:cfg.rgb.speed??2, direction:cfg.rgb.direction||"forward"};
-  if (cfg.rgb.stream_max_fps != null) keep.stream_max_fps = cfg.rgb.stream_max_fps;   // 裝置能力（手動設定），換效果時保留
+  for (const k of ["stream_max_fps","hw_max_fps","audio_bass_hw"])   // 手動設定的裝置速率選項，換效果時保留
+    if (cfg.rgb[k] != null) keep[k] = cfg.rgb[k];
   cfg.rgb = Object.assign(keep, {effect:eff}, clone(meta.effects?.[eff]||{}));
   changed(); renderAll();
 }
@@ -695,7 +696,7 @@ function renderRGB(){
   // 整個燈效一次還原：效果本身的預設參數＋速度／方向／亮度／更新頻率（保留「由本程式控制」開關與目前效果）
   const parts = [el("div",{class:"row",style:"justify-content:flex-end;margin-bottom:8px"},
     resetAllBtn("此燈效全部還原預設", ()=>{ cfg.rgb = Object.assign({enable:r.enable, effect:r.effect, brightness:100,
-      speed:2, direction:"forward", fps:20}, r.stream_max_fps != null ? {stream_max_fps:r.stream_max_fps} : {}, clone(E)); })), g];
+      speed:2, direction:"forward", fps:20}, Object.fromEntries(["stream_max_fps","hw_max_fps","audio_bass_hw"].filter(k=>r[k]!=null).map(k=>[k,r[k]])), clone(E)); })), g];
   if (!r.enable) parts.push(el("p",{class:"note"},"已關閉：本程式不會改動風扇燈光（保留目前狀態）。"));
   if (params.includes("colorsN")) parts.push(el("div",{class:"sub"}, R(colorsListField("顏色（依序循環）",()=>r.colors,v=>r.colors=v,8), EC)));
   if (params.includes("gradient")){ r.gradient = r.gradient || clone(meta.effects?.audio_level?.gradient||[[0,"#00FF00"],[100,"#FF0000"]]);

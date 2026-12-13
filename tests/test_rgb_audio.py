@@ -132,7 +132,7 @@ class AudioBassHwTest(unittest.TestCase):
     """audio_bass_hw：低音燈效改用韌體固定色封包，顏色與亮度正確、速率照上限。"""
 
     def test_sends_fixed_packets(self):
-        e = engine({"audio_bass_hw": True, "stream_max_fps": 10, "colors": ["#FF8000"], "brightness": 50,
+        e = engine({"audio_bass_hw": True, "hw_max_fps": 10, "colors": ["#FF8000"], "brightness": 50,
                     "audio_peak_hold": False})
         dev = FakeDev()
         t = 0.0
@@ -147,6 +147,18 @@ class AudioBassHwTest(unittest.TestCase):
         p = lit[0]
         self.assertEqual(p[4], 0x00)                             # 固定顏色模式
         self.assertEqual(p[7:10], [64, 128, 0])                  # G,R,B：#FF8000 乘亮度 50%，只乘一次
+
+    def test_default_hw_cap(self):
+        # 固定色封包預設每秒 5 格（實測 6 會動、10 不動），不受 Direct 的 stream_max_fps 影響
+        e = engine({"audio_bass_hw": True, "audio_peak_hold": False, "stream_max_fps": 2.5})
+        dev = FakeDev()
+        t, i = 0.0, 0
+        while t < 20.0:
+            feed(e.audio, (i % 7) / 7.0)
+            e.tick(dev, 1000.0 + t)
+            t += 0.01
+            i += 1
+        self.assertAlmostEqual(len(dev.hw) / 20.0, rgb.HW_FIXED_MAX_FPS, delta=0.4)
 
     def test_default_off(self):
         e = engine()
