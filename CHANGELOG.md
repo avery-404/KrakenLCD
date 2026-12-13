@@ -3,6 +3,14 @@
 版本號採用 [語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修訂`。1.0 之前，次版本代表新增功能，修訂代表修正。
 Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). Before 1.0, MINOR adds features and PATCH fixes bugs.
 
+## [Unreleased]
+
+### 中文
+- 安全：網頁控制台的 POST（儲存設定、重新啟動、上傳）會檢查 Origin，別的網站無法在背景改設定或寫檔。
+
+### English
+- Security: web console POST requests (save settings, restart, upload) now check Origin, so other websites cannot change settings or write files in the background.
+
 ## [0.2.1] - 2026-12-08
 
 ### 中文
