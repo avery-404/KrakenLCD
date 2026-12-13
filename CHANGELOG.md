@@ -7,9 +7,21 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 
 ### 中文
 - 安全：網頁控制台的 POST（儲存設定、重新啟動、上傳）會檢查 Origin，別的網站無法在背景改設定或寫檔。
+- 效能：LCD 畫面繪製快 2～14 倍，畫面逐像素和之前相同。只在圖形實際所在的範圍內計算，固定不變的底環與漸層改用快取。類比時鐘每張從約 380 ms 降到約 30 ms，資訊圖約 50～110 ms（原本 140～320 ms）。
+- 效能：和上一張完全相同的畫面不再重送（例如數位時鐘一分鐘才變一次），仍每 10 秒重送一次，防止裝置自己重置後畫面消失。`config.json` 可用 `"lcd_resend_s"` 調整秒數，設 `0` 恢復每次都送。
+- 效能：CPU 溫度、使用率、時脈共用同一次 LibreHardwareMonitor 更新（0.5 秒內只讀一次），不再每個讀值各讀一次。
+- 效能：音訊燈效在沒有聲音時，重開擷取的間隔從固定 5 秒逐次拉長到最多 60 秒（有聲音就恢復），減少反覆重新初始化音訊裝置。換預設裝置、拔插裝置照常即時切換。
+- 每分鐘的效能紀錄多記一項「音訊擷取因沒聲音累計重開次數」（使用音訊燈效時）。
+- 新增 `tests/`：`python -m unittest discover -s tests` 檢查新寫法和原本的繪圖結果逐像素相同。
 
 ### English
 - Security: web console POST requests (save settings, restart, upload) now check Origin, so other websites cannot change settings or write files in the background.
+- Performance: LCD faces render 2–14× faster with pixel-identical output. Drawing is limited to where each shape actually is, and the static track ring and gradients are cached. The analog clock went from about 380 ms to about 30 ms per frame; infographics take about 50–110 ms (previously 140–320 ms).
+- Performance: a frame identical to the previous one is no longer re-sent (for example, the digital clock only changes once a minute). It is still re-sent every 10 seconds in case the device resets. Set `"lcd_resend_s"` in `config.json` to change this, or `0` to send every frame as before.
+- Performance: CPU temperature, load and clock now share one LibreHardwareMonitor update (at most once every 0.5 s) instead of one update per reading.
+- Performance: while nothing is playing, the audio effects now back off reopening the capture from every 5 s up to every 60 s (back to 5 s once sound returns), so the audio devices are not re-initialised over and over. Changes of the default device and plugging or unplugging devices are still picked up right away.
+- The per-minute performance log line now includes how many times the audio capture was reopened because of silence (when an audio effect is in use).
+- New `tests/`: `python -m unittest discover -s tests` checks that the new drawing code produces exactly the same pixels as before.
 
 ## [0.2.1] - 2026-12-08
 
