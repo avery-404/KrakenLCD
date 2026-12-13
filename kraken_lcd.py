@@ -12,6 +12,7 @@ kraken_lcd.py：取代 NZXT CAM 的 Kraken 2024 Plus LCD＋RGB 控制程式（�
   python kraken_lcd.py orientation 270     設裝置方向 0/90/180/270
   python kraken_lcd.py rgb ff0000          RGB 全部設成單一顏色（一次性，不需常駐）
   python kraken_lcd.py rgb-test            RGB 依序亮紅、綠、藍、逐顆，用來目視確認
+  python kraken_lcd.py rgb-fps             實測逐格燈效（音樂等）最快每秒幾格（先停掉背景程式）
   python kraken_lcd.py status              顯示液溫、泵／風扇轉速、LCD 設定
   python kraken_lcd.py preview             依 config.json 輸出 preview.png（不碰水冷）
 
@@ -727,6 +728,39 @@ def cmd_rgb_test():
         print("結束：全部白色")
 
 
+RGB_FPS_STEPS = (2.5, 4, 6, 10, 15, 20)     # rgb-fps 依序測的每秒格數
+RGB_FPS_STEP_S = 6.0                        # 每個速率測幾秒
+
+
+def cmd_rgb_fps():
+    """
+    實測逐格燈效（音樂、溫度、自訂每顆）在這台水冷上最快能到每秒幾格。
+    請先停掉背景程式（Stop-ScheduledTask KrakenLCD），讓 LCD 傳圖不干擾測試。
+    每個速率紅藍交替送 RGB_FPS_STEP_S 秒：看得到穩定的紅藍快速閃爍＝跟得上；
+    卡在同一色、閃一下停一下、或變得很慢＝這個速率已超過裝置能處理的上限。
+    另外印出每格 HID 寫入花的時間（毫秒），看是不是寫入本身就慢。
+    """
+    with KrakenLCD(need_bulk=False) as k:
+        red, blue = [(255, 0, 0)] * rgb.LED_COUNT, [(0, 0, 255)] * rgb.LED_COUNT
+        for fps in RGB_FPS_STEPS:
+            print("每秒 %s 格（%d 秒）：應看到紅藍交替閃爍，每秒閃 %s 次" % (fps, RGB_FPS_STEP_S, fps))
+            period, t_end, i, cost = 1.0 / fps, time.monotonic() + RGB_FPS_STEP_S, 0, []
+            nxt = time.monotonic()
+            while time.monotonic() < t_end:
+                t0 = time.monotonic()
+                rgb.send_frame(k, red if i % 2 == 0 else blue)
+                cost.append(time.monotonic() - t0)
+                i += 1
+                nxt += period
+                time.sleep(max(0.0, nxt - time.monotonic()))
+            print("  送了 %d 格，每格寫入平均 %.1f ms、最長 %.1f ms" % (
+                len(cost), 1000 * sum(cost) / len(cost), 1000 * max(cost)))
+            rgb.send_frame(k, [(0, 0, 0)] * rgb.LED_COUNT)
+            time.sleep(1.5)                       # 每段之間全暗 1.5 秒，方便分辨段落
+        print("結束。把「最後一個看得到穩定紅藍閃爍的速率」告訴我；之後可在 config.json 的 rgb 區段設 "
+              "\"stream_max_fps\" 為那個數字。重新啟動背景程式：Start-ScheduledTask KrakenLCD")
+
+
 def cmd_preview():
     """用 config.json 的設定和目前感測值輸出 preview.png（輪播則每個畫面並排；液溫用 30°C 代替）。"""
     from sensors import Sensors
@@ -754,7 +788,7 @@ def cmd_preview():
 def main():
     ap = argparse.ArgumentParser(description="NZXT Kraken LCD＋RGB 控制（取代 NZXT CAM，與 Fan Control 共存）")
     ap.add_argument("command", choices=["run", "ui", "liquid", "brightness", "orientation", "rgb", "rgb-test",
-                                        "status", "preview"])
+                                        "rgb-fps", "status", "preview"])
     ap.add_argument("value", nargs="?", help="brightness／orientation 的數值，或 rgb 的顏色")
     ap.add_argument("--mode", help="run 時臨時覆寫 config.json 的 mode")
     ap.add_argument("-v", "--verbose", action="store_true", help="輸出除錯訊息")
@@ -803,6 +837,8 @@ def main():
         cmd_rgb(args.value or "FFFFFF")
     elif args.command == "rgb-test":
         cmd_rgb_test()
+    elif args.command == "rgb-fps":
+        cmd_rgb_fps()
     elif args.command == "status":
         cmd_status()
     elif args.command == "preview":

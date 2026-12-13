@@ -57,6 +57,7 @@ python kraken_lcd.py ui           # 開啟網頁控制台（常駐程式沒在�
 python kraken_lcd.py preview      # 輸出 preview.png，不碰水冷
 python kraken_lcd.py status       # 液溫、泵／風扇轉速
 python kraken_lcd.py rgb ff0000   # RGB 一次設成單色
+python kraken_lcd.py rgb-fps      # 實測音樂等逐格燈效最快每秒幾格（先停掉常駐程式）
 ```
 寫入裝置需要系統管理員權限；以系統管理員執行也才讀得到 CPU 溫度與即時時脈。
 
@@ -156,6 +157,7 @@ python kraken_lcd.py ui           # open the web console (starts the runner if n
 python kraken_lcd.py preview      # write preview.png without touching the cooler
 python kraken_lcd.py status       # liquid temperature, pump/fan speed
 python kraken_lcd.py rgb ff0000   # set all RGB LEDs to one color
+python kraken_lcd.py rgb-fps      # measure how fast per-frame effects (audio etc.) can update (stop the runner first)
 ```
 Writing to the device needs administrator rights; running as administrator also lets it read CPU temperature and live clocks.
 

@@ -189,6 +189,7 @@ class AudioMeter:
         self._target_miss = ""                       # 想用卻在 PortAudio 找不到的裝置（避免每 2 秒重開一次）
         self._quiet_reopens = 0                      # 連續幾次因為「沒資料」而重開（決定下次等多久）
         self.reopens = 0                             # 因為沒資料而重開的累計次數（效能紀錄用）
+        self._win_level = self._win_bass = 0.0       # 上次 take() 之後的最大值（峰值保持）
         self.configure(cfg or {})
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -302,6 +303,8 @@ class AudioMeter:
                         lvn, bsn = lv / self.MANUAL_FULL, bs / self.MANUAL_FULL
                     self.level = min(1.0, lvn * self.sensitivity)
                     self.bass = min(1.0, bsn * self.sensitivity)
+                    self._win_level = max(self._win_level, self.level)
+                    self._win_bass = max(self._win_bass, self.bass)
                     last_data = now
                     self._quiet_reopens = 0                          # 有聲音了：下次沒資料時恢復原本的等待時間
                 else:
@@ -341,6 +344,16 @@ class AudioMeter:
                 except Exception:
                     pass
             p.terminate()
+
+    def take(self):
+        """
+        回傳 (level, bass)：上次呼叫之後這段時間的最大值（峰值保持），並重新開始累計。
+        分析每約 21 ms 更新一次，燈每秒只送約 2.5 格；只取送出當下的瞬間值，兩格之間的鼓點有七成以上會漏掉，
+        燈看起來是隨機一段一段地跳。取這段時間的最大值，每個鼓點都會反映在下一格。
+        """
+        lv, bs = max(self._win_level, self.level), max(self._win_bass, self.bass)
+        self._win_level, self._win_bass = self.level, self.bass
+        return lv, bs
 
     def close(self):
         self._stop = True
@@ -517,11 +530,11 @@ class RgbEngine:
 
         elif eff == "audio_bass":             # 低音越強越亮
             # 沒安裝 pyaudiowpatch 才顯示靜態全亮；擷取尚未開始或切換裝置中一律當成安靜（全暗），不會閃一下全亮
-            k = 1.0 if self._audio_missing() else (self.audio.bass if self.audio._ok else 0.0)
+            k = 1.0 if self._audio_missing() else (self._audio_now()[1] if self.audio._ok else 0.0)
             out = [scale(cols[0], k)] * n
 
         elif eff == "audio_level":            # 音量越大亮越多顆，顏色依位置取漸層
-            lv = 1.0 if self._audio_missing() else (self.audio.level if self.audio._ok else 0.0)
+            lv = 1.0 if self._audio_missing() else (self._audio_now()[0] if self.audio._ok else 0.0)
             seg = n if self.cfg.get("span16") else LEDS_PER_FAN        # 一條音量條有幾格：16（兩顆串起來）或 8（每顆各一條）
             lit = int(round(max(0.0, min(1.0, lv)) * seg))            # 亮幾格：靜音 0、滿音量全亮
             for j in range(n):
@@ -531,6 +544,15 @@ class RgbEngine:
 
         bri = float(self.cfg.get("brightness", 100)) / 100.0
         return [scale(c, bri) for c in out]
+
+    def _audio_now(self):
+        """
+        音訊效果這一格用的 (level, bass)。audio_peak_hold（預設開）時取上一格到現在的最大值，
+        不會因為送出頻率低而漏掉鼓點；關掉則用送出當下的瞬間值（舊行為）。
+        """
+        if self.cfg.get("audio_peak_hold", True) and hasattr(self.audio, "take"):
+            return self.audio.take()
+        return self.audio.level, self.audio.bass
 
     def _audio_missing(self):
         """音訊擷取無法使用（沒有 AudioMeter 或沒安裝 pyaudiowpatch）時回傳 True，音訊效果改顯示靜態顏色。"""
@@ -580,7 +602,8 @@ class RgbEngine:
             if now - self.last_send >= 0.1:                 # 預覽每秒 10 格就夠，不送裝置
                 self.last_frame, self.last_send = self.frame(now, status), now
             return
-        fps = min(STREAM_MAX_FPS, max(0.2, float(self.cfg.get("fps", STREAM_MAX_FPS))))
+        cap = float(self.cfg.get("stream_max_fps", STREAM_MAX_FPS) or STREAM_MAX_FPS)
+        fps = min(cap, max(0.2, float(self.cfg.get("fps", cap))))
         if now - self.last_send < 1.0 / fps:
             return
         fr = self.frame(now, status)
@@ -635,6 +658,7 @@ HW_STATIC = {0x01: 40, 0x02: 8, 0x04: 1, 0x07: 40}
 
 # Direct 逐格送的速率上限（格／秒）：韌體要等指令停約 0.3 秒才會處理，送太快就完全不更新
 STREAM_MAX_FPS = 2.5   # 2026-11-15 實測：每秒 3 格還會動、4 格以上就卡住；留一點餘裕
+# config.json 的 rgb 區段可用 "stream_max_fps" 覆寫（先用 `kraken_lcd.py rgb-fps` 實測自己的裝置能到多快）
 
 
 def build_hw_packet(eff, spec, cfg, colors, mask=0x01):
