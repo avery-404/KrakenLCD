@@ -152,6 +152,38 @@ def gradient_space(stops, t, space="srgb"):
     return mixed
 
 
+
+_GRAD_CACHE = {}        # 固定網格上的漸層（只跟色標有關）：色標沒變就不重算
+_GRAD_CACHE_MAX = 3
+
+
+def static_gradient(stops, grid, space):
+    """
+    在固定網格上算 gradient_space，結果依 (色標, 網格, 色彩空間) 快取並設成唯讀。
+    grid：'x'（左→右，滿版填色）、'y'（上→下，漸層數位時鐘）、'tri'（三資訊圖環形角度）。
+    算法與直接呼叫 gradient_space 完全相同，只是同樣的輸入不再每張畫面重算一次（每次約 30～120 ms）。
+    """
+    key = (tuple((float(p), tuple(c)) for p, c in stops), grid, space)
+    hit = _GRAD_CACHE.get(key)
+    if hit is not None:
+        return hit
+    if grid == "x":
+        t = _X / SIZE
+    elif grid == "y":
+        t = _Y / SIZE
+    elif grid == "tri":
+        rel_all = ((np.degrees(np.arctan2(_Y - 120, _X - 120)) - TRI_START) % 360.0)
+        t = np.clip(rel_all / TRI_SWEEP, 0, 1)
+    else:
+        raise ValueError(grid)
+    # 存成 float32：Layer.paint 本來就會把顏色轉成 float32 再用，先轉好結果相同，記憶體只要一半（每筆約 11 MB）
+    res = np.asarray(gradient_space(stops, t, space), np.float32)
+    res.flags.writeable = False
+    if len(_GRAD_CACHE) >= _GRAD_CACHE_MAX:
+        _GRAD_CACHE.pop(next(iter(_GRAD_CACHE)))       # 丟掉最舊的一筆
+    _GRAD_CACHE[key] = res
+    return res
+
 # ---------------- 圖層 ----------------
 class Layer:
     """預乘顏色圖層：col 為顏色×不透明度，a 為不透明度（皆為內部 4 倍解析度）。"""
@@ -159,42 +191,143 @@ class Layer:
     def __init__(self):
         self.col = np.zeros((W, W, 3), np.float32)
         self.a = np.zeros((W, W), np.float32)
+        self.dirty = None        # 畫過的範圍（外接矩形）；範圍外仍是 0，縮圖時不必算
 
     def paint(self, mask, color):
-        """以 mask（bool 或 0~1）把顏色疊上去。color 可為 (r,g,b) 或與畫布同形的 (W,W,3) 陣列。"""
-        m = mask.astype(np.float32)
-        c = np.asarray(color, np.float32)
-        self.col = self.col * (1 - m)[..., None] + (c * m[..., None])
-        self.a = self.a * (1 - m) + m
+        """
+        以 mask（bool 或 0~1）把顏色疊上去。color 可為 (r,g,b)、與畫布同形的 (W,W,3) 陣列，
+        或函式 color(sl)：收到遮罩外接矩形的切片 sl，只回傳那一塊的顏色（省掉整張畫布的漸層計算）。
+
+        效能：只在遮罩的外接矩形內計算。遮罩外的像素原本算的是 col×1＋c×0＝col，
+        結果和不計算完全相同，所以畫面逐像素不變；一般文字、圓點只占畫布一小塊，
+        省下大部分的整張 960×960 浮點運算（原本每張畫面約 0.15～0.4 秒 CPU，大半花在這裡）。
+        """
+        sl = _bbox(mask)
+        if sl is None:                       # 遮罩全空：什麼都不用畫
+            return
+        m = np.asarray(mask)[sl].astype(np.float32)
+        if callable(color):
+            c = np.asarray(color(sl), np.float32)
+        else:
+            c = np.asarray(color, np.float32)
+            if c.ndim == 3:                  # 整張畫布的顏色陣列：取同一塊
+                c = c[sl]
+        keep = 1 - m
+        col = self.col[sl]                   # 切片是原陣列的視圖：就地運算，省掉暫存陣列（運算順序與結果和原本相同）
+        col *= keep[..., None]
+        col += c * m[..., None]
+        a = self.a[sl]
+        a *= keep
+        a += m
+        self.dirty = sl if self.dirty is None else (
+            slice(min(self.dirty[0].start, sl[0].start), max(self.dirty[0].stop, sl[0].stop)),
+            slice(min(self.dirty[1].start, sl[1].start), max(self.dirty[1].stop, sl[1].stop)))
 
     def downsample(self):
         """區塊平均縮回 240×240，回傳 (預乘顏色, 不透明度)。"""
-        col = self.col.reshape(SIZE, SS, SIZE, SS, 3).mean(axis=(1, 3))
-        a = self.a.reshape(SIZE, SS, SIZE, SS).mean(axis=(1, 3))
+        col = np.zeros((SIZE, SIZE, 3), np.float32)
+        a = np.zeros((SIZE, SIZE), np.float32)
+        if self.dirty is None:                # 什麼都沒畫：全透明
+            return col, a
+        # 只縮畫過的範圍（對齊到 SS 的整數倍，每個輸出像素仍是同樣 SS×SS 個點的平均）；範圍外原本就是 0
+        r0, r1 = self.dirty[0].start // SS, -(-self.dirty[0].stop // SS)
+        c0, c1 = self.dirty[1].start // SS, -(-self.dirty[1].stop // SS)
+        h, w = r1 - r0, c1 - c0
+        sub = self.col[r0 * SS:r1 * SS, c0 * SS:c1 * SS]
+        col[r0:r1, c0:c1] = sub.reshape(h, SS, w, SS, 3).mean(axis=(1, 3))
+        a[r0:r1, c0:c1] = self.a[r0 * SS:r1 * SS, c0 * SS:c1 * SS].reshape(h, SS, w, SS).mean(axis=(1, 3))
         return col, a
 
 
 # ---------------- 幾何形狀（回傳 bool 遮罩）----------------
+# 效能：形狀只在自己的外接範圍（再多留 _MARGIN 個內部像素）內計算，其餘直接是 False。
+# 範圍外的點離形狀至少 _MARGIN/SS 實機像素，原本整張計算的結果在那裡本來就是 False，所以遮罩完全相同。
+# 整圈圓環、圓弧（單一資訊圖的底環每次都一樣）參數相同時直接用快取；快取的陣列設成唯讀，避免被改到。
+_MARGIN = 2
+
+
+def _bbox(mask):
+    """遮罩非零區域的外接矩形 (列切片, 行切片)；全空回傳 None。"""
+    m = np.asarray(mask)
+    if m.ndim == 0:                          # 純量遮罩（整張畫布同值）
+        return (slice(0, W), slice(0, W)) if m else None
+    rows = np.flatnonzero(m.any(axis=1))
+    if rows.size == 0:
+        return None
+    cols = np.flatnonzero(m.any(axis=0))
+    return slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1)
+
+
+def _window(x0, x1, y0, y1):
+    """實機座標範圍 [x0,x1]×[y0,y1] 對應的內部像素切片（含 _MARGIN 邊界，超出畫布則截掉）；完全在畫布外回傳 None。"""
+    c0 = max(0, int(math.floor(x0 * SS)) - _MARGIN)
+    c1 = min(W, int(math.ceil(x1 * SS)) + _MARGIN + 1)
+    r0 = max(0, int(math.floor(y0 * SS)) - _MARGIN)
+    r1 = min(W, int(math.ceil(y1 * SS)) + _MARGIN + 1)
+    if c0 >= c1 or r0 >= r1:
+        return None
+    return slice(r0, r1), slice(c0, c1)
+
+
+def _in_window(sl, fn):
+    """在切片 sl 內用 fn(X, Y) 算出局部遮罩，再放回整張 False 畫布。"""
+    out = np.zeros((W, W), bool)
+    if sl is not None:
+        out[sl] = fn(_X[sl], _Y[sl])
+    return out
+
+
+def _readonly_cache(maxsize):
+    """
+    快取純函式（輸入相同、輸出必定相同）的結果，並把回傳的陣列設成唯讀（萬一有人想改會直接報錯，不會汙染快取）。
+    maxsize 刻意設小：每筆是整張 960×960 的陣列（約 1～4 MB）。
+    """
+    import functools
+
+    def deco(fn):
+        @functools.lru_cache(maxsize=maxsize)
+        @functools.wraps(fn)
+        def cached(*args):
+            res = fn(*args)
+            for arr in (res if isinstance(res, tuple) else (res,)):
+                if isinstance(arr, np.ndarray):
+                    arr.flags.writeable = False
+            return res
+        return cached
+    return deco
+
+
 def disk(cx, cy, r):
     """實心圓。"""
-    return (_X - cx) ** 2 + (_Y - cy) ** 2 <= r * r
+    return _in_window(_window(cx - r, cx + r, cy - r, cy + r),
+                      lambda X, Y: (X - cx) ** 2 + (Y - cy) ** 2 <= r * r)
 
 
+@_readonly_cache(4)
 def ring(cx, cy, r, width):
     """空心圓環（中線半徑 r、線寬 width）。"""
-    d = np.hypot(_X - cx, _Y - cy)
-    return np.abs(d - r) <= width / 2
+    R = r + width / 2
+    return _in_window(_window(cx - R, cx + R, cy - R, cy + R),
+                      lambda X, Y: np.abs(np.hypot(X - cx, Y - cy) - r) <= width / 2)
 
 
+@_readonly_cache(2)
+def _polar(cx, cy):
+    """以 (cx,cy) 為圓心，每個內部像素的距離與角度（度，arctan2）；只跟圓心有關，快取起來不必每張重算。"""
+    dx, dy = _X - cx, _Y - cy
+    return np.hypot(dx, dy), np.degrees(np.arctan2(dy, dx))
+
+
+@_readonly_cache(2)
 def arc_mask(cx, cy, r, width, start, sweep):
     """
     圓角端點的圓弧：圓心 (cx,cy)、中線半徑 r、線寬 width，
     中線從 start 度（0°=3 點鐘方向、順時針為正）畫 sweep 度，兩端加半圓帽（在中線範圍外）。
     回傳 (遮罩, 每點的角度〔相對 start，度〕)，角度用來上漸層色。
+    （角度要整張都有值，給呼叫端算漸層，所以不限範圍；距離與角度依圓心快取，參數相同的底環整個走快取。）
     """
-    dx, dy = _X - cx, _Y - cy
-    d = np.hypot(dx, dy)
-    ang = (np.degrees(np.arctan2(dy, dx)) - start) % 360.0
+    d, raw = _polar(cx, cy)
+    ang = (raw - start) % 360.0
     band = np.abs(d - r) <= width / 2
     inside = ang <= sweep
     a0, a1 = math.radians(start), math.radians(start + sweep)
@@ -219,10 +352,14 @@ def tapered(x0, y0, r0, x1, y1, r1):
     """兩端半徑不同的圓頭錐形線段（類比時鐘時／分針用），近似為沿線段半徑線性變化的圓。"""
     vx, vy = x1 - x0, y1 - y0
     L2 = vx * vx + vy * vy or 1e-6
-    t = np.clip(((_X - x0) * vx + (_Y - y0) * vy) / L2, 0, 1)
-    px, py = x0 + t * vx, y0 + t * vy
-    rr = r0 + (r1 - r0) * t
-    return (_X - px) ** 2 + (_Y - py) ** 2 <= rr * rr
+    R = max(r0, r1)
+
+    def f(X, Y):
+        t = np.clip(((X - x0) * vx + (Y - y0) * vy) / L2, 0, 1)
+        px, py = x0 + t * vx, y0 + t * vy
+        rr = r0 + (r1 - r0) * t
+        return (X - px) ** 2 + (Y - py) ** 2 <= rr * rr
+    return _in_window(_window(min(x0, x1) - R, max(x0, x1) + R, min(y0, y1) - R, max(y0, y1) + R), f)
 
 
 def segment(x0, y0, x1, y1, width):
@@ -403,7 +540,7 @@ def layer_single(face, rd):
         # InfographicFullFill：整個畫面由左（第一色）到右（第二色）的水平漸層，文字置中。
         # 原生預覽量測：數值 Bold 89.8px 以數字本身置中、基線 143.1；° 30px 基線上移 44.2、% 22.7px 基線上移 2.1；
         # 標籤 Bold 21px 置中、基線 176；開啟 logo 時 logo（14.93px、基線 70）在上方，數值與標籤各下移約 12px。
-        grad = gradient_space([(0, c1), (1, c2)], _X / SIZE, "linear")
+        grad = static_gradient([(0, c1), (1, c2)], "x", "linear")
         lay.paint(np.ones((W, W), bool), grad)
         logo_on, logo_c, logo_o = _logo_cfg(face)
         dy_v, dy_l = (11.75, 12.0) if logo_on else (0.0, 0.0)
@@ -427,11 +564,12 @@ def layer_single(face, rd):
         if face.get("use_ring_gradient"):
             # 環形漸層：依整圈位置取色（綠→黃→紅）
             t = (rel + cap) / V2_SWEEP
-            col = gradient_space(norm_stops(face.get("ring_gradient") or CAM_RING_GRADIENT), t, "linear")
+            stops = norm_stops(face.get("ring_gradient") or CAM_RING_GRADIENT)
+            col = lambda sl, t=t, stops=stops: gradient_space(stops, t[sl], "linear")   # 只算弧形範圍內
         else:
             # 第一色→第二色，線性光內插；原生預覽擬合：起點在可見起點前 3°、跨度為可見填滿角度的 0.897 倍
             t = (rel + cap + 3.0) / max(vis * 0.897, 1e-3)
-            col = gradient_space([(0, c1), (1, c2)], t, "linear")
+            col = lambda sl, t=t: gradient_space([(0, c1), (1, c2)], t[sl], "linear")   # 只算弧形範圍內
         lay.paint(m, col)
     # 文字：標籤 Bold 30（筆位 14.5、基線 88.05）；數值 Bold 87.43（筆位 11.75、基線 168.25）
     draw_label(lay, rd, 30.0, 14.5, 88.05)
@@ -560,8 +698,7 @@ def layer_triple(face, r1, r2, r3):
     cap = math.degrees(TRI_W / 2 / TRI_R)
     dot_ang = TRI_START + cap + (TRI_SWEEP - 2 * cap) * r1.pct          # 圓點中心角度
     # 環形漸層顏色（依絕對角度，整圈共用）
-    rel_all = ((np.degrees(np.arctan2(_Y - 120, _X - 120)) - TRI_START) % 360.0)
-    col = gradient_space(tri_stops, np.clip(rel_all / TRI_SWEEP, 0, 1), "oklab")
+    col = static_gradient(tri_stops, "tri", "oklab")
     # 啟用段：起點到圓點
     sw1 = dot_ang - (TRI_START + cap)
     if sw1 > 0.01:
@@ -681,7 +818,7 @@ def layer_clock(face, now=None):
     if style == "digital_gradient":
         stops = norm_stops((face.get("digital_gradient") or {}).get("gradient")
                            or [[0, "#00ffd3"], [100, "#0d00ff"]])
-        col = gradient_space(stops, _Y / SIZE, "oklab")        # 由畫面頂端到底端，Oklab 內插
+        col = static_gradient(stops, "y", "oklab")             # 由畫面頂端到底端，Oklab 內插（依色標快取）
         lay.paint(mh, col)
         lay.paint(mm_, col)
     else:  # digital：文字色單色（CAM 另有 dial／gradient 欄位，預覽未顯示其用途，暫未使用）
@@ -692,7 +829,7 @@ def layer_clock(face, now=None):
 
 
 # ---------------- 合成 ----------------
-_OV_CACHE = {}          # 前景圖層快取：內容相同就不重畫（每張約需 0.25～0.4 秒 CPU）
+_OV_CACHE = {}          # 前景圖層快取：內容相同就不重畫（每張約需 0.03～0.1 秒 CPU）
 _OV_CACHE_MAX = 24
 
 
