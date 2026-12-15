@@ -12,6 +12,7 @@ import threading
 import types
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -30,12 +31,16 @@ except ImportError:
 
 import rgb  # noqa: E402
 
+# 先保存真的 AudioMeter 類別：engine() 會暫時把 rgb.AudioMeter 換成假的，
+# fake_meter() 必須用這份原始類別建物件，才不會遞迴呼叫到被取代的名稱
+_REAL_METER = rgb.AudioMeter
+
 ANALYSIS_S = 0.021      # 音訊分析每格約 21 ms（1024 點、48 kHz）
 
 
 def fake_meter():
     """不開音訊裝置的 AudioMeter：只用它的 take()，數值由測試自己餵。"""
-    m = rgb.AudioMeter.__new__(rgb.AudioMeter)
+    m = _REAL_METER.__new__(_REAL_METER)
     m.level = m.bass = 0.0
     m._win_level = m._win_bass = 0.0
     m._ok, m.missing = True, False
@@ -65,10 +70,14 @@ class FakeDev:
 def engine(extra=None):
     cfg = {"enable": True, "effect": "audio_bass", "colors": ["#FFFFFF"], "fps": 20}
     cfg.update(extra or {})
-    e = rgb.RgbEngine(cfg)
-    if e.audio is not None:
-        e.audio.close()
-    e.audio = fake_meter()
+    # RgbEngine 建構時會 new 一個 AudioMeter，真的會開背景執行緒去初始化
+    # WASAPI／PortAudio；PortAudio 初始化非執行緒安全，本檔建立約 10 個引擎，
+    # 多個執行緒同時初始化曾讓完整測試以 0xC0000005 崩潰。
+    # 因此建構期間直接把 AudioMeter 換成假的，根本不啟動任何音訊執行緒。
+    with mock.patch.object(rgb, "AudioMeter", lambda *a, **k: fake_meter()):
+        e = rgb.RgbEngine(cfg)
+    if e.audio is None:                               # 非音訊效果也補上假的，維持原行為
+        e.audio = fake_meter()
     return e
 
 
