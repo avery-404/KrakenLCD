@@ -3,6 +3,32 @@
 版本號採用 [語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修訂`。1.0 之前，次版本代表新增功能，修訂代表修正。
 Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). Before 1.0, MINOR adds features and PATCH fixes bugs.
 
+## [Unreleased]
+
+### 中文
+- 修正：`config.json` 手改出錯（語法、型別、把數字寫成文字、存成含 BOM 的檔案）時，不再讓程式反覆當掉重連。讀不進來就沿用目前畫面並記一次紀錄，看不懂的欄位改用預設值；網頁控制台開啟時會提示格式錯誤。
+- 修正：單一畫面的內容出錯（圖檔損毀、設定值不對）時改顯示液溫畫面，燈效設定出錯時只暫停燈效，不再影響整支程式。
+- 修正：裝置不回應時不會再永遠卡住（LCD 傳圖加上 2 秒逾時），連續 5 張畫面傳不出去就重新連線；重連時不會多出燈效執行緒，相同的錯誤不再每 3 秒寫一次紀錄。
+- 修正：讀不到亮度／方向時不再寫入預設值蓋掉你的設定，改為稍後再試。
+- 修正：睡眠喚醒後韌體燈效會重新送出；紀錄會寫出暫停期間電腦實際睡了幾秒。
+- 修正：網頁控制台換燈效時保留音訊相關設定；回到分頁時重新讀取設定，避免用舊內容蓋掉手動修改。
+- 修正：圖片找不到而改顯示液溫畫面時，液溫數值會正常更新；開機時顯示卡感測器還沒準備好會再重試。
+- 資源：記憶體占用大幅下降（實測 numpy 的承諾記憶體由約 627 MB 降到 17 MB）；GIF 只解碼一次，輪播換頁不再重讀。
+- 效能紀錄：一次畫面更新超過 3 秒時，記下時間花在讀感測器、繪圖、轉換還是傳圖，用來追查偶發的長時間停頓（原因尚未確認）。
+- 排程以一般優先權執行（原本低於一般）。已建立排程的人重新執行一次 `install_autostart.ps1` 即可更新。
+
+### English
+- Fixed: mistakes in a hand-edited `config.json` (syntax, wrong types, numbers written as text, a file saved with a BOM) no longer make the program crash and reconnect in a loop. If the file cannot be read, the current screen is kept and the problem is logged once; unreadable fields fall back to defaults, and the web console reports a format error when opened.
+- Fixed: an error in one face (damaged image, bad value) now shows the liquid temperature face instead, and an error in the lighting settings only pauses the lighting, without affecting the rest of the program.
+- Fixed: an unresponsive device can no longer hang the program forever (LCD transfers time out after 2 s); after 5 frames in a row fail, it reconnects. Reconnecting no longer leaves extra lighting threads behind, and the same error is no longer logged every 3 seconds.
+- Fixed: when brightness or orientation cannot be read, defaults are no longer written over your settings; it tries again later.
+- Fixed: firmware lighting effects are re-sent after the computer wakes up, and the log records how long the computer actually slept during a pause.
+- Fixed: changing effects in the web console keeps the audio settings; returning to the tab reloads the settings so manual edits are not overwritten with stale values.
+- Fixed: the liquid temperature updates when a missing image falls back to the liquid face; GPU sensors that are not ready at startup are retried.
+- Resources: much lower memory use (measured: numpy's committed memory fell from about 627 MB to 17 MB); GIFs are decoded once instead of on every carousel page change.
+- Logging: when one screen update takes more than 3 s, the log shows whether the time went into reading sensors, drawing, converting or transferring, to help track down occasional long stalls (cause not yet confirmed).
+- The scheduled task now runs at normal priority (previously below normal). If you already created it, run `install_autostart.ps1` once more to update it.
+
 ## [0.2.2] - 2026-12-14
 
 ### 中文

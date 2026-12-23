@@ -373,9 +373,11 @@ class RgbEngine:
         for k, v in EFFECT_DEFAULTS.get(eff, {}).items():   # 沒填的參數用 CAM 預設值
             self.cfg.setdefault(k, v)
         self.sensors = sensors
+        self.audio_moved = False      # 音訊擷取已交給下一個引擎（close 時不能關掉）
         if eff.startswith("audio_"):
             if prev is not None and prev.audio is not None:
-                self.audio, prev.audio = prev.audio, None     # 沿用已開好的音訊擷取（重開要花時間）
+                # 沿用已開好的音訊擷取（重開要花時間）。舊引擎仍保留參照：RGB 執行緒可能正用它算這一格
+                self.audio, prev.audio_moved = prev.audio, True
                 self.audio.configure(self.cfg)                # 但套用新的裝置／增益設定
             else:
                 self.audio = AudioMeter(self.cfg)
@@ -404,8 +406,12 @@ class RgbEngine:
             and self.cfg.get("temp_source", "LiquidTemp") == "LiquidTemp"
 
     def close(self):
-        if self.audio:
+        if self.audio and not self.audio_moved:
             self.audio.close()
+
+    def resync(self):
+        """裝置可能重置過（睡眠喚醒）：韌體燈效與目前畫格都重送一次。"""
+        self.hw_sent, self.last_frame, self.last_send = False, None, 0.0
 
     # --- 參數 ---
     def colors(self):

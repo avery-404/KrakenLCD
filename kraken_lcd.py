@@ -28,6 +28,7 @@ RGB 設定在 "rgb" 區段，效果清單見 rgb.py／FEATURES.md。
 CPU 溫度與即時時脈需以管理員執行（LibreHardwareMonitor 限制），否則 CPU 溫度改顯示使用率。
 """
 import argparse
+import contextlib
 import ctypes
 import datetime
 import json
@@ -38,6 +39,10 @@ import signal
 import sys
 import threading
 import time
+
+# numpy 底下的 OpenBLAS 一載入就依 CPU 核心數預留緩衝（20 個邏輯核心約多占 600 MB 承諾記憶體），
+# 這支程式沒有需要多執行緒矩陣運算的地方。必須在任何模組載入 numpy 之前設定。
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from PIL import Image, ImageSequence
 
@@ -52,6 +57,10 @@ LOG_PATH = os.path.join(HERE, "kraken_lcd.log")
 
 _LOG = logging.getLogger("kraken_lcd")
 _stop = False  # 收到 Ctrl+C／結束訊號時設為 True，主迴圈結束並切回液溫畫面
+
+RECONNECT_S = 3.0      # 裝置錯誤後幾秒重連
+SLOW_STEP_S = 3.0      # 一次畫面更新超過幾秒就記分段耗時（追查卡頓用；平常約 0.3 秒）
+LCD_RETRY_S = 10.0     # 亮度／方向讀不到時，隔幾秒再試
 
 LABELS = {"LiquidTemp": "Liquid", "CPUTemp": "CPU", "CPULoad": "CPU", "CPUFrequency": "CPU",
           "GPUTemp": "GPU", "GPULoad": "GPU", "GPUFrequency": "GPU"}
@@ -88,10 +97,89 @@ def ensure_config():
         _LOG.info("找不到 config.json，已從 config.example.json 建立")
 
 
+_WARNED = set()        # 已經記過的警告（同樣的問題只記一次，避免洗掉舊紀錄）；重新載入設定時清空
+
+
+def _warn_once(msg, exc_info=False):
+    if msg not in _WARNED:
+        _WARNED.add(msg)
+        _LOG.warning("%s", msg, exc_info=exc_info)
+
+
+def _check_numbers(d, keys, where=""):
+    """d 裡的數值欄位看不懂時（例如手改成文字）拿掉，讓程式用預設值。"""
+    for key, cast in keys:
+        if d.get(key) is None:
+            continue
+        try:
+            d[key] = cast(d[key])           # "90" 這種寫成文字的數字順便轉好
+        except (TypeError, ValueError, OverflowError):
+            _warn_once("config.json 的 %s%s 值 %r 看不懂，改用預設值" % (where, key, d[key]))
+            del d[key]
+
+
+def sanitize_config(cfg):
+    """
+    檢查手改 config.json 常見的錯誤（型別不對、數字寫成文字），有問題的欄位拿掉改用預設值。
+    畫面與燈效內部的其他欄位不在這裡一一檢查：出錯時由各自的容錯處理（見 FacePlayer、RgbThread）。
+    """
+    if not isinstance(cfg, dict):
+        raise ValueError("config.json 最外層必須是 {…} 物件")
+    for key in ("carousel", "single", "dual", "clock", "image", "gif", "rgb"):
+        if key in cfg and not isinstance(cfg[key], dict):
+            _warn_once("config.json 的 %s 應該是 {…} 物件，略過" % key)
+            del cfg[key]
+    _check_numbers(cfg, (("interval_s", float), ("brightness", int), ("orientation", int), ("rotation", int),
+                         ("lcd_resend_s", float), ("temp_min", float), ("temp_max", float),
+                         ("cpu_freq_max", float), ("gpu_freq_max", float)))
+    car = cfg.get("carousel")
+    if car is not None:
+        _check_numbers(car, (("duration_ms", float),), "carousel.")
+        faces = car.get("faces")
+        if faces is not None:
+            good = [f for f in faces if isinstance(f, dict)] if isinstance(faces, list) else []
+            if not isinstance(faces, list) or len(good) != len(faces):
+                _warn_once("config.json 的 carousel.faces 有不是畫面設定的項目，略過")
+            car["faces"] = good
+    return cfg
+
+
 def load_config():
     ensure_config()
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    # utf-8-sig：舊版記事本存檔會加 BOM，直接用 utf-8 讀會失敗
+    with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+        return sanitize_config(json.load(f))
+
+
+def raise_priority():
+    """工作排程預設用優先權 7（低於一般）啟動程式，電腦忙時畫面容易被排擠：調回一般。"""
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+        k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        h = k32.GetCurrentProcess()
+        if k32.GetPriorityClass(h) in (0x4000, 0x0040):      # BELOW_NORMAL、IDLE
+            k32.SetPriorityClass(h, 0x0020)                  # NORMAL
+    except (AttributeError, OSError) as e:
+        _LOG.debug("無法調整優先權：%s", e)
+
+
+def _slept_seconds():
+    """
+    開機以來電腦處於睡眠／休眠的總秒數（GetTickCount64 含睡眠時間、QueryUnbiasedInterruptTime 不含，相減即得）。
+    用來分辨「偵測到暫停」是電腦真的睡了，還是程式自己卡住。拿不到回傳 None。
+    """
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetTickCount64.restype = ctypes.c_ulonglong
+        t = ctypes.c_ulonglong()
+        if not k32.QueryUnbiasedInterruptTime(ctypes.byref(t)):
+            return None
+        return k32.GetTickCount64() / 1000.0 - t.value / 1e7
+    except (AttributeError, OSError):
+        return None
 
 
 def _on_signal(*_):
@@ -234,7 +322,7 @@ class SensorHub:
 
 def make_reading(rcfg, cfg, sensors, status):
     """依 reading 設定（key＋配色）取數值，包成 render.Reading；溫度依 temperature_unit 換算 °F。"""
-    rcfg = rcfg or {}
+    rcfg = rcfg if isinstance(rcfg, dict) else {}
     key = rcfg.get("key", "LiquidTemp")
     v, unit = sensors.read(key, status) if sensors else (None, "°")
     label = rcfg.get("label") or LABELS.get(key, key)
@@ -277,7 +365,8 @@ LIQUID_FACE = {"type": "single", "style": "radial-fill-v2",
 def face_needs_liquid(face):
     if face.get("type", "liquid") == "liquid":
         return True
-    keys = [(face.get(k) or {}).get("key") for k in ("reading", "reading1", "reading2", "reading3")]
+    keys = [face[k].get("key") for k in ("reading", "reading1", "reading2", "reading3")
+            if isinstance(face.get(k), dict)]
     return "LiquidTemp" in keys
 
 
@@ -306,8 +395,39 @@ def rotate(img, cfg):
 
 
 # ---------- GIF ----------
+_GIF_CACHE = {}        # 路徑 → (檔案指紋, 解好的影格, {(rotation, 方向): RGB565 影格})
+GIF_CACHE_MAX = 4      # 最多留幾個 GIF；輪播每次換頁都重讀重解很花 CPU（120 格約 0.6 秒）
+
+
+def _gif_entry(path):
+    st = os.stat(path)
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _GIF_CACHE.get(path)
+    if hit is None or hit[0] != sig:                 # 沒讀過，或檔案換過
+        frames = _decode_gif(path)
+        _GIF_CACHE.pop(path, None)
+        while len(_GIF_CACHE) >= GIF_CACHE_MAX:
+            _GIF_CACHE.pop(next(iter(_GIF_CACHE)))   # 丟掉最舊的
+        hit = _GIF_CACHE[path] = (sig, frames, {})
+        _LOG.info("GIF 載入 %d 格：%s", len(frames), os.path.basename(path))
+    return hit
+
+
 def load_gif(path):
-    """GIF → [(PIL RGB 影像 240x240, 秒數)]。"""
+    """GIF → [(PIL RGB 影像 240x240, 秒數)]；同一個沒改過的檔案只解一次。"""
+    return _gif_entry(path)[1]
+
+
+def load_gif_rgb565(path, cfg, orient):
+    """GIF → [(裝置用 RGB565 bytes, 秒數)]；旋轉與方向相同時沿用上次轉好的結果。"""
+    _, frames, converted = _gif_entry(path)
+    key = (int(cfg.get("rotation", 0) or 0) % 360, orient)
+    if key not in converted:
+        converted[key] = [(image_to_rgb565(rotate(f, cfg), orient), d) for f, d in frames]
+    return converted[key]
+
+
+def _decode_gif(path):
     frames = []
     with Image.open(path) as im:
         for fr in ImageSequence.Iterator(im):
@@ -317,6 +437,10 @@ def load_gif(path):
 
 
 # ---------- 一個畫面的播放器 ----------
+class DeviceError(Exception):
+    """和裝置通訊失敗（要重連）。用來和「畫面內容或設定有問題」分開：後者重連沒有用。"""
+
+
 class FacePlayer:
     """
     負責一個 LCD 畫面（single／dual／clock／image／gif／liquid）的出圖節奏。
@@ -326,9 +450,12 @@ class FacePlayer:
     def __init__(self, face, cfg, sensors, orient):
         self.face, self.cfg, self.sensors, self.orient = face, cfg, sensors, orient
         self.t = face.get("type", "liquid")
+        self.times = {}           # 這一步各部分花的秒數
+        self.liquid_now = self.t == "liquid"   # 目前實際畫的是不是液溫畫面（含找不到檔案、出錯的替代畫面）
         self.next_time = 0.0
         self.frame_i = 0
         self.gif = None           # [(影像或 RGB565, 秒數)]
+        self.bg_failed = False    # GIF 背景讀不到：改畫沒有背景的資訊圖
         self.ov = None            # 讀數前景圖層（GIF 背景模式用）
         self.ov_time = 0.0
         self.last_key = None      # 時鐘：上次畫的秒數
@@ -345,16 +472,54 @@ class FacePlayer:
         設成 0 恢復舊行為（每次都送）。只對 double=True 的畫面生效：
         GIF 背景每格只送一次，略過會讓兩個緩衝不一致，所以照舊每格都送。
         """
-        data = image_to_rgb565(rotate(img, self.cfg), self.orient)
+        with self._timed("轉換"):
+            data = image_to_rgb565(rotate(img, self.cfg), self.orient)
         now = time.time()
         resend = float(self.cfg.get("lcd_resend_s", 10) or 0)
         if (double and resend > 0 and not k._first_frame and data == self.last_data
                 and now - self.last_sent < resend):
             return
-        k.send_frame_rgb565(data, double=double)
+        self._push(k, data, double)
         self.last_data, self.last_sent = data, now
 
+    @contextlib.contextmanager
+    def _timed(self, part):
+        """累計這一步各部分花的時間（self.times 由主迴圈在每一步前清空）。"""
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.times[part] = self.times.get(part, 0.0) + time.perf_counter() - t0
+
+    def _push(self, k, data, double=False):
+        """送一張畫面到裝置；通訊失敗包成 DeviceError。"""
+        with self._timed("傳圖"):
+            try:
+                k.send_frame_rgb565(data, double=double)
+            except Exception as e:
+                raise DeviceError(str(e)) from e
+
+    def _readings(self, face, status):
+        with self._timed("讀感測器"):
+            return face_readings(face, self.cfg, self.sensors, status)
+
     def step(self, k, now, status):
+        """
+        送出需要的畫面，回傳建議的下次呼叫間隔（秒）。
+        畫面內容出錯（圖檔損毀、設定值不對）時改顯示液溫畫面，不讓整支程式重連；裝置錯誤照常往外丟。
+        """
+        try:
+            return self._step(k, now, status)
+        except DeviceError:
+            raise
+        except Exception as e:
+            _warn_once("%s 畫面出錯，改顯示液溫畫面：%s" % (self.t, e), exc_info=True)
+            if self.face is LIQUID_FACE:              # 連液溫畫面都畫不出來：停一下再試
+                return 1.0
+            self.face, self.t, self.gif, self.ov, self.next_time = LIQUID_FACE, "liquid", None, None, 0.0
+            return 0.05
+
+    def _step(self, k, now, status):
         t, face, cfg = self.t, self.face, self.cfg
         interval = float(cfg.get("interval_s", 1.0))
 
@@ -363,43 +528,56 @@ class FacePlayer:
             if self.next_time == 0.0:
                 _LOG.warning("%s 畫面找不到檔案「%s」，改顯示液溫畫面", t, face.get("file") or "")
             t = "liquid"
+        self.liquid_now = t == "liquid"
 
         if t == "liquid":                             # 電腦端畫液溫畫面（韌體液溫畫面在這台叫不出來）
             if now >= self.next_time:
-                self._send(k, render.render(LIQUID_FACE, face_readings(LIQUID_FACE, cfg, self.sensors, status)))
+                readings = self._readings(LIQUID_FACE, status)
+                with self._timed("繪圖"):
+                    img = render.render(LIQUID_FACE, readings)
+                self._send(k, img)
                 self.next_time = now + interval
             return 0.05
 
         if t == "image":
             if now >= self.next_time:                 # 每 30 秒重送，避免裝置重置後畫面消失
-                with Image.open(face.get("file", "")) as im:
-                    self._send(k, fit_image(im))
+                with self._timed("繪圖"), Image.open(face.get("file", "")) as im:
+                    img = fit_image(im)
+                self._send(k, img)
                 self.next_time = now + 30
             return 0.5
 
         if t == "gif":
             if self.gif is None:
-                self.gif = [(image_to_rgb565(rotate(f, cfg), self.orient), d) for f, d in load_gif(face.get("file", ""))]
-                _LOG.info("GIF 載入 %d 格", len(self.gif))
+                with self._timed("繪圖"):
+                    self.gif = load_gif_rgb565(face.get("file", ""), cfg, self.orient)
             if now >= self.next_time:
                 data, dur = self.gif[self.frame_i % len(self.gif)]
-                k.send_frame_rgb565(data)
+                self._push(k, data)
                 self.frame_i += 1
                 self.next_time = now + dur
             return max(0.0, self.next_time - time.time())
 
         # 資訊圖／時鐘
         bg_path = face.get("gif_background") or ""
-        if bg_path and t in ("single", "dual"):
-            if self.gif is None:
-                self.gif = load_gif(bg_path)
-                _LOG.info("GIF 背景載入 %d 格", len(self.gif))
+        if bg_path and t in ("single", "dual") and not self.bg_failed and self.gif is None:
+            try:
+                with self._timed("繪圖"):
+                    self.gif = load_gif(bg_path)
+            except Exception as e:                    # 背景檔不在或壞掉：資訊圖照常顯示，只是沒有背景
+                _warn_once("GIF 背景「%s」讀不到，改用沒有背景的資訊圖：%s" % (bg_path, e))
+                self.bg_failed = True
+        if bg_path and t in ("single", "dual") and not self.bg_failed:
             if self.ov is None or now - self.ov_time >= interval:
-                self.ov = render.overlay(face, face_readings(face, cfg, self.sensors, status))
+                readings = self._readings(face, status)
+                with self._timed("繪圖"):
+                    self.ov = render.overlay(face, readings)
                 self.ov_time = now
             if now >= self.next_time:
                 frame, dur = self.gif[self.frame_i % len(self.gif)]
-                self._send(k, render.compose(self.ov, frame), double=False)   # GIF 背景連續換格，不送兩次
+                with self._timed("繪圖"):
+                    img = render.compose(self.ov, frame)
+                self._send(k, img, double=False)      # GIF 背景連續換格，不送兩次
                 self.frame_i += 1
                 self.next_time = now + dur
             return max(0.0, self.next_time - time.time())
@@ -408,12 +586,17 @@ class FacePlayer:
             dt = datetime.datetime.now()
             key = (dt.hour, dt.minute, dt.second)
             if key != self.last_key:                  # 每秒更新一次
-                self._send(k, render.render(face, now=dt))
+                with self._timed("繪圖"):
+                    img = render.render(face, now=dt)
+                self._send(k, img)
                 self.last_key = key
             return 0.05
 
         if now >= self.next_time:                     # single／dual
-            self._send(k, render.render(face, face_readings(face, cfg, self.sensors, status)))
+            readings = self._readings(face, status)
+            with self._timed("繪圖"):
+                img = render.render(face, readings)
+            self._send(k, img)
             self.next_time = now + interval
         return 0.05
 
@@ -432,6 +615,19 @@ def current_faces(cfg, mode):
 
 
 # ---------- RGB 執行緒 ----------
+class _RgbDevice:
+    """給燈效引擎用的裝置包裝：寫入失敗包成 DeviceError，和燈效設定本身的錯誤分開。"""
+
+    def __init__(self, k):
+        self.k, self.lock = k, k.lock
+
+    def _write(self, data):
+        try:
+            self.k._write(data)
+        except Exception as e:
+            raise DeviceError(str(e)) from e
+
+
 class RgbThread(threading.Thread):
     """
     RGB 燈效獨立執行緒：依 fps 不停計算並送出燈效畫格，不受 LCD 渲染／傳圖（每張約 0.1～0.4 秒）影響。
@@ -451,13 +647,16 @@ class RgbThread(threading.Thread):
             eng = self.engine
             try:
                 if eng is not None and eng.enabled:
-                    eng.tick(self.k, time.time(), self.status)
+                    eng.tick(_RgbDevice(self.k), time.time(), self.status)
                     time.sleep(1.0 / max(0.2, float(eng.cfg.get("fps", 20))) / 2)   # 半個畫格週期檢查一次
                 else:
                     time.sleep(0.1)
-            except Exception as e:  # 裝置斷線等：交給主迴圈重連
+            except DeviceError as e:  # 裝置斷線等：交給主迴圈重連
                 self.error = e
                 return
+            except Exception as e:    # 燈效設定有問題：只停燈效（改設定後自動恢復），LCD 不受影響
+                _warn_once("RGB 燈效出錯（檢查 config.json 的 rgb 設定），燈效暫停：%s" % e, exc_info=True)
+                time.sleep(1.0)
 
 
 # ---------- 主迴圈 ----------
@@ -479,10 +678,14 @@ def run_loop(args):
                  "audio": _has_audio(), "admin": _is_admin()})
     cfg_mtime, cfg = None, {}
     engine = None
+    bad_mtime, bad_msg, bad_retry = None, None, 0.0     # config.json 讀不進來時：同一個錯只記一次、5 秒後再試
+    last_err, last_err_time = None, 0.0                 # 重連時同樣的錯誤不要每次都寫整段追蹤
     while not _stop:
+        rgb_thr = None
         try:
             with KrakenLCD() as k:
-                _LOG.info("已連線 Kraken，開始顯示")
+                if last_err is None:
+                    _LOG.info("已連線 Kraken，開始顯示")
                 # 重連後一定重新載入設定（舊版沿用 mtime 不重載，但畫面清單被清空 → 每 3 秒當掉一次）
                 cfg_mtime = None
                 rgb_thr = RgbThread(k)
@@ -490,23 +693,37 @@ def run_loop(args):
                 rgb_thr.start()
                 st = {"t": time.time(), "lcd": 0, "lcd_s": 0.0, "lcd_max": 0.0, "loop_max": 0.0, "rgb0": 0, "eng": None}
                 applied = None        # 已套用的 (亮度, 方向)
+                lcd_retry = 0.0       # 亮度／方向讀不到時，下次再試的時間
                 orient = 0
-                faces, dur, mode = [], 0, None
+                # 先用目前手上的設定（第一次啟動時是空的 → 液溫畫面）；config.json 壞掉時照樣有畫面
+                loaded = False
+                mode = args.mode or cfg.get("mode", "liquid")
+                faces, dur = current_faces(cfg, mode)
                 player, face_idx = None, -1
                 t_start = time.time()
                 status, last_status = None, 0.0
-                last_loop = time.time()
+                last_loop, slept_total = time.time(), _slept_seconds()
                 while not _stop:
                     now = time.time()
                     # 1) config.json 變更偵測：重建畫面清單與 RGB 引擎
                     try:
                         m = os.path.getmtime(CONFIG_PATH)
-                        if m != cfg_mtime:
-                            new_cfg, cfg_mtime = load_config(), m
+                    except OSError:
+                        m = -1                            # 檔案不見了：load_config 會從範本重建
+                    if m != cfg_mtime and (m != bad_mtime or now >= bad_retry):
+                        try:
+                            new_cfg = load_config()
+                        except Exception as e:
+                            if str(e) != bad_msg:
+                                _LOG.warning("讀取 config.json 失敗（沿用目前畫面）：%s", e)
+                            bad_mtime, bad_msg, bad_retry = m, str(e), now + 5
+                        else:
+                            cfg_mtime, bad_mtime, bad_msg = m, None, None
+                            _WARNED.clear()               # 設定改過了：之前的問題要是還在，重新提醒一次
                             new_mode = args.mode or new_cfg.get("mode", "liquid")
                             new_faces, new_dur = current_faces(new_cfg, new_mode)
                             strip = lambda c: json.dumps({k: v for k, v in c.items() if k != "rgb"}, sort_keys=True)
-                            first = not faces
+                            first, loaded = not loaded, True
                             lcd_changed = first or strip(new_cfg) != strip(cfg)
                             rgb_changed = first or engine is None or new_cfg.get("rgb") != cfg.get("rgb")
                             cfg = new_cfg
@@ -520,34 +737,44 @@ def run_loop(args):
                                 if restart:                      # 模式或頁數變了才從第一頁重新開始輪播
                                     face_idx, t_start = -1, now
                             if rgb_changed:
-                                old = engine
-                                engine = rgb.RgbEngine(cfg.get("rgb"), sensors, prev=old)
-                                if old:
-                                    old.close()
-                                rgb_thr.engine = engine          # 交給 RGB 執行緒，下一格就用新效果
-                            _LOG.info("載入設定：mode=%s，畫面 %d 個，RGB=%s（變動：%s）", mode, len(faces),
-                                      engine.cfg.get("effect") if engine.enabled else "不控制",
-                                      "、".join(x for x, f in (("LCD", lcd_changed), ("RGB", rgb_changed)) if f) or "無")
-                    except Exception as e:
-                        _LOG.warning("讀取 config.json 失敗：%s", e)
+                                try:
+                                    old = engine
+                                    engine = rgb.RgbEngine(cfg.get("rgb"), sensors, prev=old)
+                                    if old:
+                                        old.close()
+                                    rgb_thr.engine = engine          # 交給 RGB 執行緒，下一格就用新效果
+                                except Exception as e:
+                                    _LOG.warning("RGB 設定無法套用，沿用原本燈效：%s", e)
+                            if not first or last_err is None:   # 重連迴圈裡不要每 3 秒記一次
+                                _LOG.info("載入設定：mode=%s，畫面 %d 個，RGB=%s（變動：%s）", mode, len(faces),
+                                          engine.cfg.get("effect") if engine and engine.enabled else "不控制",
+                                          "、".join(x for x, f in (("LCD", lcd_changed), ("RGB", rgb_changed)) if f) or "無")
 
                     # 2) 睡眠喚醒偵測：迴圈間隔異常長 → 裝置可能重置，重新同步
                     if now - last_loop > 10:
-                        _LOG.info("偵測到暫停 %.0f 秒（可能睡眠喚醒），重新同步", now - last_loop)
-                        k._first_frame, applied, player, face_idx = True, None, None, -1
-                    last_loop = now
+                        total = _slept_seconds()
+                        slept = None if total is None or slept_total is None else max(0.0, total - slept_total)
+                        _LOG.info("偵測到暫停 %.0f 秒（%s），重新同步", now - last_loop,
+                                  "可能睡眠喚醒" if slept is None else "其中電腦睡眠 %.0f 秒" % slept)
+                        k._first_frame, applied, player, face_idx, lcd_retry = True, None, None, -1, 0.0
+                        if engine:
+                            engine.resync()      # 韌體燈效只送一次：裝置可能重置過，重送
+                    last_loop, slept_total = now, _slept_seconds()
 
                     # 3) 亮度／方向（null 表示沿用裝置目前設定）
                     want = (cfg.get("brightness"), cfg.get("orientation"))
-                    if want != applied:
+                    if want != applied and now >= lcd_retry:
                         o = None if want[1] is None else int(want[1]) // 90
+                        ok = True
                         if want[0] is not None or o is not None:
-                            k.set_brightness_orientation(want[0], o)
-                        applied = want
-                        new_orient = k.get_lcd_info()["orientation"]
-                        if new_orient != orient or player is None:   # 方向變了，畫面要用新方向重畫
-                            player = None
-                        orient = new_orient
+                            ok = k.set_brightness_orientation(want[0], o)
+                        info = k.get_lcd_info()
+                        if ok is False or info is None:     # 裝置一時沒回應：之後再試，不亂寫
+                            lcd_retry = now + LCD_RETRY_S
+                        else:
+                            applied = want
+                        if info is not None and info["orientation"] != orient:   # 方向變了，畫面要用新方向重畫
+                            player, orient = None, info["orientation"]
 
                     # 4) 輪播換頁
                     idx = int((now - t_start) / dur) % len(faces) if dur else 0
@@ -557,7 +784,9 @@ def run_loop(args):
                         player, face_idx = FacePlayer(faces[idx], cfg, sensors, orient), idx
 
                     # 5) 液溫（資訊圖、溫度燈效需要，或網頁控制台 10 秒內有人在看時才讀；被動讀取不影響 Fan Control）
-                    need_liq = face_needs_liquid(faces[idx]) or (engine and engine.needs_liquid()) \
+                    # liquid_now：圖片找不到或畫面出錯而改顯示液溫時，也要讀液溫
+                    need_liq = face_needs_liquid(faces[idx]) or player.liquid_now \
+                        or (engine and engine.needs_liquid()) \
                         or now - state.last_ui < 10
                     if need_liq and now - last_status >= float(cfg.get("interval_s", 1.0)):
                         status = k.read_status(0.3) or status
@@ -569,8 +798,15 @@ def run_loop(args):
                         raise rgb_thr.error
                     rgb_thr.status = status
                     t_lcd = time.time()
+                    cpu0 = time.thread_time()
+                    player.times = {}
                     n_before = k.frames_sent
                     wait = player.step(k, now, status)
+                    spent = time.time() - t_lcd
+                    if spent >= SLOW_STEP_S:             # 追查卡頓：時間花在哪、是在運算還是在等
+                        _LOG.info("畫面更新花了 %.1f 秒（讀感測器 %.1f、繪圖 %.1f、轉換 %.1f、傳圖 %.1f 秒；本執行緒 CPU %.1f 秒）",
+                                  spent, *(player.times.get(x, 0.0) for x in ("讀感測器", "繪圖", "轉換", "傳圖")),
+                                  time.thread_time() - cpu0)
                     if k.frames_sent != n_before:            # 這圈有送出畫面：記錄渲染＋傳圖耗時
                         dt = time.time() - t_lcd
                         st["lcd"] += 1
@@ -587,7 +823,7 @@ def run_loop(args):
                         # 逐格燈效（音樂、溫度、自訂每顆）上限每秒 2.5 格，畫面沒變時每 5 秒才重送一次
                         if engine is None or not engine.enabled:
                             rgb_kind = "不控制"
-                        elif engine.hw_packet() is not None:
+                        elif engine.hw_sent:
                             rgb_kind = "韌體燈效"
                         else:
                             rgb_kind = "逐格送出最長 %.0f ms" % (1000 * engine.send_max)
@@ -599,6 +835,7 @@ def run_loop(args):
                             engine.send_max = 0.0
                         st = {"t": time.time(), "lcd": 0, "lcd_s": 0.0, "lcd_max": 0.0, "loop_max": 0.0,
                               "rgb0": engine.sent if engine else 0, "eng": engine}
+                        last_err = None          # 穩定跑滿一分鐘：之後再出錯要完整記下來
 
                     # 7) 更新給網頁控制台的即時狀態
                     with state.lock:
@@ -617,10 +854,16 @@ def run_loop(args):
                     k.set_liquid_mode()
                     _LOG.info("已停止，切回液溫畫面")
         except Exception as e:
-            _LOG.warning("裝置錯誤，3 秒後重連：%s", e, exc_info=True)   # 附完整追蹤，方便找出錯位置
+            if rgb_thr is not None:          # 舊的 RGB 執行緒一定要停掉，否則每重連一次多一條
+                rgb_thr.alive = False
+                rgb_thr.join(1.0)
+            msg = "%s: %s" % (type(e).__name__, e)
+            if msg != last_err or time.time() - last_err_time > 600:   # 同樣的錯 10 分鐘記一次就好
+                _LOG.warning("裝置錯誤，%g 秒後重連：%s", RECONNECT_S, e, exc_info=True)   # 附完整追蹤，方便找出錯位置
+                last_err, last_err_time = msg, time.time()
             with state.lock:
                 state.error = str(e)
-            for _ in range(30):
+            for _ in range(max(1, int(RECONNECT_S * 10))):
                 if _stop:
                     break
                 time.sleep(0.1)
@@ -699,7 +942,8 @@ def cmd_status():
     if s:
         print("液溫 %.1f°C｜泵 %d rpm（%d%%）｜風扇 %d rpm（%d%%）" % (
             s["liquid"], s["pump_rpm"], s["pump_duty"], s["fan_rpm"], s["fan_duty"]))
-    print("LCD 亮度 %d%%｜方向 %d°" % (i["brightness"], i["orientation"] * 90))
+    print("LCD 亮度／方向讀不到" if i is None else
+          "LCD 亮度 %d%%｜方向 %d°" % (i["brightness"], i["orientation"] * 90))
 
 
 def cmd_rgb(color):
@@ -825,6 +1069,7 @@ def main():
         if _MUTEX is None:
             _LOG.error("已有另一個 kraken_lcd run 在執行，本次結束")
             sys.exit(1)
+        raise_priority()
         if args.old_pid:                            # 等舊程序完全結束（最多 15 秒），它占著的 DLL 副本才換得掉
             h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, args.old_pid)   # SYNCHRONIZE
             if h:

@@ -19,6 +19,7 @@ import logging
 import os
 import shutil
 import sys
+import time
 
 _LOG = logging.getLogger("sensors")
 
@@ -199,22 +200,34 @@ class Sensors:
             pass
 
     # ---------- GPU（NVML）----------
+    GPU_RETRY_S = 30        # 開機時顯卡驅動可能還沒好：隔一段時間重試
+    GPU_MAX_TRIES = 10      # 試這麼多次還是不行（沒有 NVIDIA 顯卡）就放棄
+
     def _init_gpu(self):
+        self._gpu_tries = getattr(self, "_gpu_tries", 0) + 1
+        self._gpu_retry_at = time.monotonic() + self.GPU_RETRY_S
         try:
             import pynvml
             pynvml.nvmlInit()
             self._nvml = pynvml
             self._gpu = pynvml.nvmlDeviceGetHandleByIndex(0)
         except Exception as e:
-            _LOG.info("GPU 感測器無法使用：%s", e)
+            if self._gpu_tries == 1:
+                _LOG.info("GPU 感測器無法使用：%s", e)
+
+    def _retry_gpu(self):
+        if self._gpu is None and self._gpu_tries < self.GPU_MAX_TRIES and time.monotonic() >= self._gpu_retry_at:
+            self._init_gpu()
 
     def gpu_temp(self):
+        self._retry_gpu()
         try:
             return float(self._nvml.nvmlDeviceGetTemperature(self._gpu, 0))
         except Exception:
             return None
 
     def gpu_load(self):
+        self._retry_gpu()
         try:
             return float(self._nvml.nvmlDeviceGetUtilizationRates(self._gpu).gpu)
         except Exception:
@@ -323,6 +336,7 @@ class Sensors:
 
     def gpu_freq(self):
         """GPU 核心時脈（GHz），來源 NVML 的 Graphics clock。"""
+        self._retry_gpu()
         try:
             return float(self._nvml.nvmlDeviceGetClockInfo(self._gpu, 0)) / 1000.0  # 0 = NVML_CLOCK_GRAPHICS
         except Exception:

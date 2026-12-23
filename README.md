@@ -70,7 +70,9 @@ python kraken_lcd.py rgb-fps      # 實測音樂等逐格燈效最快每秒幾�
 ```
 powershell -ExecutionPolicy Bypass -File install_autostart.ps1
 ```
-會建立工作排程「KrakenLCD」，登入後 10 秒以最高權限啟動；加 `-Remove` 移除。
+會建立工作排程「KrakenLCD」，登入後 10 秒以最高權限啟動；加 `-Remove` 移除。排程以一般優先權執行；舊版建立的排程重新執行一次上面的指令即可更新。
+
+**安全提醒**：排程以系統管理員權限執行這支程式。如果程式資料夾、Python 或它的套件放在一般使用者就能修改的位置（例如非系統槽的資料夾、只裝給目前使用者的 Python），電腦上以一般權限執行的其他程式就能改掉這些檔案，藉此取得管理員權限。另外，網頁控制台雖然只開放本機，但沒有密碼，本機的任何程式都能改設定。在意的話，把程式和 Python 都裝在只有系統管理員能寫入的位置，或不要設定開機自動執行。
 
 **開機到程式啟動前**：LCD 與燈光由水冷韌體自己決定（通常是上一次的畫面或韌體預設），登入約 10 秒後程式啟動，才換成你的設定。
 
@@ -170,7 +172,9 @@ Run as administrator:
 ```
 powershell -ExecutionPolicy Bypass -File install_autostart.ps1
 ```
-This creates a scheduled task "KrakenLCD" that starts with highest privileges 10 seconds after you log in; add `-Remove` to uninstall.
+This creates a scheduled task "KrakenLCD" that starts with highest privileges 10 seconds after you log in; add `-Remove` to uninstall. The task runs at normal priority; if you created it with an older version, run the command above once more to update it.
+
+**Security note**: the task runs this program with administrator rights. If the program folder, Python or its packages are in a location a standard user can modify (for example a folder on a non-system drive, or a per-user Python install), other programs running without elevation on this computer could change those files and gain administrator rights. Also, the web console is limited to the local machine but has no password, so any local program can change the settings. If that matters to you, install both the program and Python where only administrators can write, or do not enable autostart.
 
 **Before the program starts at boot**, the LCD and lighting are whatever the cooler firmware shows (usually the last image or the firmware default). About 10 seconds after login the program takes over with your settings.
 

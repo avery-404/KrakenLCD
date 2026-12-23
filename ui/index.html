@@ -216,6 +216,7 @@ const I18N = {
   "↻ 重新啟動":"↻ Restart", "重新啟動常駐程式（燈光或音訊異常時用）":"Restart the background program (use when lighting or audio misbehaves)",
   "要重新啟動常駐程式嗎？約 5 秒後恢復。":"Restart the background program? It will be back in about 5 seconds.",
   "正在重新啟動…":"Restarting…", "重新啟動失敗":"Restart failed",
+  "config.json 格式錯誤，請修正後重新整理":"config.json is not valid; fix it and reload",
   // 音訊擷取
   "音訊擷取":"Audio capture", "擷取裝置":"Capture device", "跟隨 Windows 預設":"Follow Windows default",
   "自動增益（依近期最大音量自動調整）":"Auto gain (adapts to recent peak volume)", "靈敏度":"Sensitivity",
@@ -598,7 +599,9 @@ function markCurrent(){
 function setEffect(eff){
   const keep = {enable:cfg.rgb.enable, brightness:cfg.rgb.brightness??100, fps:cfg.rgb.fps??20,
                 speed:cfg.rgb.speed??2, direction:cfg.rgb.direction||"forward"};
-  for (const k of ["stream_max_fps","hw_max_fps","audio_bass_hw"])   // 手動設定的裝置速率選項，換效果時保留
+  // 手動設定的裝置速率選項與音訊擷取設定，換效果時保留
+  for (const k of ["stream_max_fps","hw_max_fps","audio_bass_hw","channel_mask",
+                   "audio_device","audio_sensitivity","audio_gate","audio_auto_gain","audio_peak_hold"])
     if (cfg.rgb[k] != null) keep[k] = cfg.rgb[k];
   cfg.rgb = Object.assign(keep, {effect:eff}, clone(meta.effects?.[eff]||{}));
   changed(); renderAll();
@@ -770,12 +773,24 @@ async function poll(){
 let saveTimer = null;
 function changed(){
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
+  const mine = saveTimer = setTimeout(async () => {
     const r = await fetch("/api/config",{method:"POST",body:JSON.stringify(cfg)});
     toast(r.ok ? "已儲存並套用" : "儲存失敗");
+    if (saveTimer === mine) saveTimer = null;     // null＝沒有還沒存的改動
     refreshPreview();
   }, 300);   // 改動後 0.3 秒存檔套用（原 0.6 秒，切換模式反應太慢）
 }
+// 回到這個分頁時重讀設定：別的分頁、手機或手改 config.json 之後，舊畫面才不會整份蓋回去
+async function reloadIfChanged(){
+  if (saveTimer !== null || !cfg) return;
+  const r = await fetch("/api/config");
+  if (!r.ok) return;
+  const next = await r.json();
+  if (saveTimer !== null || JSON.stringify(next) === JSON.stringify(cfg)) return;
+  cfg = next; renderAll();
+}
+window.addEventListener("focus", () => reloadIfChanged().catch(()=>{}));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) reloadIfChanged().catch(()=>{}); });
 function toast(msg){ const t=document.getElementById("toast"); t.textContent=msg; t.classList.add("show");
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),1500); }
 function renderAll(){ renderLCD(); renderRGB(); }
@@ -791,7 +806,9 @@ document.getElementById("restartBtn").onclick = async () => {
 // ---------- 啟動 ----------
 (async () => {
   meta = await (await fetch("/api/meta")).json();
-  cfg = await (await fetch("/api/config")).json();
+  const r = await fetch("/api/config");
+  if (!r.ok){ toast("config.json 格式錯誤，請修正後重新整理"); return; }
+  cfg = await r.json();
   renderAll(); poll();
   setInterval(poll, 250);
   setInterval(()=>{ refreshPreview(); }, 5000);   // 讀值變化時更新預覽

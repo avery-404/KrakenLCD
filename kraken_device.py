@@ -38,6 +38,8 @@ _BULK_CHUNK = 1024 * 1024 * 2  # 一次 bulk 寫入的最大長度
 FRAME_SETTLE_S = 0.03   # 畫面資料傳完到送「結束」之間的等待（秒），避免畫面撕裂
 RGB_YIELD_S = 0.002     # 兩次傳圖之間讓出裝置鎖的時間（秒），讓 RGB 執行緒有機會送一格
 REPLY_TIMEOUT_MS = 100  # 等待指令回應的上限（毫秒）。liquidctl 預設 5000ms，裝置沒回時會讓主迴圈卡 5 秒
+BULK_TIMEOUT_S = 2.0    # 一次 bulk 寫入最久等幾秒。WinUSB 預設「無限等」，裝置不回應時整支程式會卡死
+MAX_FAILED_FRAMES = 5   # 連續幾張畫面完全傳不出去就丟例外，讓主迴圈重新連線
 
 
 def _read_interface_guid(pid, serial):
@@ -92,6 +94,10 @@ class KrakenLCD:
         self.lock = threading.RLock()
         self.frames_sent = 0      # 已送出的 LCD 畫面數（效能統計用）
         self.frame_retries = 0    # 傳圖未確認而重送的次數（追查疊圖用）
+        self.failed_frames = 0    # 連續傳不出去的畫面數（成功一張就歸零）
+        self._confirmed = False   # 這次連線是否收過「結束傳輸」的回應（有收過，之後沒回應才算異常）
+        self._bulk_short = False  # 上一次傳圖的 bulk 寫入是否沒寫完（逾時或介面已失效）
+        self._lcd_info_warned = False   # 「讀不到亮度／方向」只記一次，讀到了再重新計
 
     # ---------- 連線 ----------
     def open(self):
@@ -117,6 +123,10 @@ class KrakenLCD:
             self.dev.bulk_device = self.bulk
         if self.bulk is None:
             raise RuntimeError("無法開啟 LCD 傳圖介面（MI_00）：可能被另一個 kraken_lcd run 或 NZXT CAM 佔用")
+        try:  # 設定傳輸逾時；設不了（舊版 winusbcdc 等）就維持原本行為
+            self.bulk.set_timeout(0x02, BULK_TIMEOUT_S)
+        except Exception as e:
+            _LOG.debug("無法設定 bulk 逾時：%s", e)
         return self
 
     def _open_bulk_with_registry_guid(self):
@@ -233,7 +243,10 @@ class KrakenLCD:
                 }
 
     def get_lcd_info(self):
-        """讀目前 LCD 亮度（%）與方向（0–3）；最多等約 1 秒，讀不到時回傳預設值（亮度 100、方向 0）。"""
+        """
+        讀目前 LCD 亮度（%）與方向（0–3）；最多等約 1 秒，讀不到回傳 None。
+        （舊版讀不到時回傳 100／0，之後寫回裝置會把使用者的方向改掉。）
+        """
         with self.lock:
             self._drain()
             self._write([0x30, 0x01])
@@ -242,18 +255,29 @@ class KrakenLCD:
                 msg = self._read(200)
                 if msg and len(msg) > 0x1A and msg[0] == 0x31 and msg[1] == 0x01:
                     self.last_lcd_raw = list(msg[14:40])     # 完整回應（去掉固定標頭），追查顯示模式用
+                    self._lcd_info_warned = False
                     return {"brightness": msg[0x18], "orientation": msg[0x1A]}
-        _LOG.warning("讀不到 LCD 亮度／方向回應，使用預設值")
-        return {"brightness": 100, "orientation": 0}
+        if not self._lcd_info_warned:
+            _LOG.warning("讀不到 LCD 亮度／方向回應")
+            self._lcd_info_warned = True
+        return None
 
     # ---------- LCD 指令 ----------
     def set_brightness_orientation(self, brightness=None, orientation=None):
-        """設亮度（0–100）與／或方向（0=0°、1=90°、2=180°、3=270°）；沒給的參數維持原值。"""
+        """
+        設亮度（0–100）與／或方向（0=0°、1=90°、2=180°、3=270°）；沒給的參數維持原值。
+        要沿用的值讀不到時不寫入（寧可不改，也不要寫錯），回傳 False；有寫入回傳 True。
+        """
         with self.lock:
-            cur = self.get_lcd_info()
+            cur = None
+            if brightness is None or orientation is None:    # 兩個都給了就不必先讀
+                cur = self.get_lcd_info()
+                if cur is None:
+                    return False
             b = cur["brightness"] if brightness is None else max(0, min(100, int(brightness)))
             o = cur["orientation"] if orientation is None else int(orientation) % 4
             self._write([0x30, 0x02, 0x01, b, 0x00, 0x00, 0x01, o])
+            return True
 
     def set_liquid_mode(self, clear=False):
         """
@@ -285,15 +309,22 @@ class KrakenLCD:
         self._drain()                                        # 先清掉舊回報，免得把上一張的回應當成這張的
         self._write([0x36, 0x01, 0x00, 0x01, 0x06])          # 開始傳輸
         self._read_reply((0x37, 0x01), 300)
-        self.bulk.write(0x02, bytes(_BULK_MAGIC + info))     # 傳輸標頭
+        self._bulk_short = not self._bulk_write(bytes(_BULK_MAGIC + info))     # 傳輸標頭
         for i in range(0, len(data), _BULK_CHUNK):
-            self.bulk.write(0x02, bytes(data[i:i + _BULK_CHUNK]))  # 畫面資料
+            if self._bulk_short:                             # 已經寫不進去就別再每一段都等到逾時
+                break
+            self._bulk_short = not self._bulk_write(bytes(data[i:i + _BULK_CHUNK]))  # 畫面資料
         # 稍等再送「結束」：USB 傳完不代表裝置已把資料寫進畫面記憶體，
         # 太快送結束會讓螢幕刷出「一半新、一半舊」的畫面
         time.sleep(FRAME_SETTLE_S)
         self._write([0x36, 0x02])                            # 結束傳輸 → 畫面更新
         end = self._read_reply((0x37, 0x02), 400)
         return (end is not None and len(end) > 14 and end[14] == 1), end
+
+    def _bulk_write(self, chunk):
+        """寫一段到 bulk 端點；沒寫完回傳 False（winusbcdc 失敗時回傳已寫位元組數，不丟例外）。"""
+        n = self.bulk.write(0x02, chunk)
+        return n is None or n >= len(chunk)
 
     def send_frame_rgb565(self, data, double=False):
         """
@@ -303,6 +334,8 @@ class KrakenLCD:
         LCD 為雙緩衝、兩個緩衝會交替顯示：只送一次時另一個緩衝還是舊畫面，看起來就是新舊兩張「疊圖」。
         所以 double=True（時鐘、資訊圖、圖片等每秒最多一張的畫面）一律送兩次；
         GIF 這類連續換格的只在換頁後第一張送兩次。
+        偶爾沒確認只記警告；連續 MAX_FAILED_FRAMES 張「根本傳不出去」（bulk 寫不進去，或原本有回應的
+        裝置完全不回）就丟 OSError，讓主迴圈重新開啟裝置。
         """
         info = [0x06, 0x00, 0x00, 0x00] + list(len(data).to_bytes(4, "little"))
         times = 2 if (self._first_frame or double) else 1
@@ -317,11 +350,18 @@ class KrakenLCD:
                 # 停 RGB_YIELD_S 讓它先送（雙送每張多約 2 ms，可忽略）
                 time.sleep(RGB_YIELD_S)
                 if ok:
+                    self.failed_frames, self._confirmed = 0, True
                     break
                 self.frame_retries += 1
                 if self.frame_retries <= 20 or self.frame_retries % 50 == 0:   # 只記前幾次，避免洗版
                     _LOG.warning("LCD 傳圖未確認（第 %d 次重送，累計 %d），結束回應：%s", attempt + 1,
                                  self.frame_retries, None if end is None else list(end[:24]))
+            else:                                            # 三次都沒成功
+                if self._bulk_short or (end is None and self._confirmed):
+                    self.failed_frames += 1
+                    if self.failed_frames >= MAX_FAILED_FRAMES:
+                        self.failed_frames = 0
+                        raise OSError("LCD 連續 %d 張傳圖失敗" % MAX_FAILED_FRAMES)
         with self.lock:
             self._first_frame = False
             self.frames_sent += 1

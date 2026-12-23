@@ -35,8 +35,9 @@ $trigger.Delay = 'PT10S'
 # 執行身分：目前使用者、互動式登入
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level
 # 設定：筆電用電池也執行、不限執行時間、失敗時每分鐘重試（最多 3 次）
+# 優先權 4＝一般（排程預設 7＝低於一般，磁碟與記憶體優先權也較低，電腦忙時 LCD 容易卡住）
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 4
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
     -Settings $settings -Description 'NZXT Kraken LCD＋RGB 控制（取代 NZXT CAM，與 Fan Control 共存）' -Force | Out-Null

@@ -106,8 +106,13 @@ def _make_handler(cfg_path, state, hub, preview_fn, meta):
                 with open(os.path.join(UI_DIR, "index.html"), "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
             if path == "/api/config":
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    return self._send(200, f.read())
+                try:    # utf-8-sig：舊版記事本存的 BOM 要去掉；內容壞掉回 500，網頁才能提示而不是整頁空白
+                    with open(cfg_path, "r", encoding="utf-8-sig") as f:
+                        text = f.read()
+                    json.loads(text)
+                except (OSError, ValueError) as e:
+                    return self._send(500, {"error": "config.json 讀不進來：%s" % e})
+                return self._send(200, text)
             if path == "/api/meta":
                 return self._send(200, meta)
             if path == "/api/state":

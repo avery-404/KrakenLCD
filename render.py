@@ -24,6 +24,7 @@ render.py：畫出與 NZXT CAM 相同的 LCD 畫面（240×240，座標單位＝
 """
 import datetime
 import math
+import threading
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -153,6 +154,8 @@ def gradient_space(stops, t, space="srgb"):
 
 
 
+# 繪圖快取同時給主迴圈和網頁預覽（另一個執行緒）用：讀寫快取時加鎖，繪圖本身不鎖
+_CACHE_LOCK = threading.Lock()
 _GRAD_CACHE = {}        # 固定網格上的漸層（只跟色標有關）：色標沒變就不重算
 _GRAD_CACHE_MAX = 3
 
@@ -179,9 +182,10 @@ def static_gradient(stops, grid, space):
     # 存成 float32：Layer.paint 本來就會把顏色轉成 float32 再用，先轉好結果相同，記憶體只要一半（每筆約 11 MB）
     res = np.asarray(gradient_space(stops, t, space), np.float32)
     res.flags.writeable = False
-    if len(_GRAD_CACHE) >= _GRAD_CACHE_MAX:
-        _GRAD_CACHE.pop(next(iter(_GRAD_CACHE)))       # 丟掉最舊的一筆
-    _GRAD_CACHE[key] = res
+    with _CACHE_LOCK:
+        if len(_GRAD_CACHE) >= _GRAD_CACHE_MAX:
+            _GRAD_CACHE.pop(next(iter(_GRAD_CACHE)))   # 丟掉最舊的一筆
+        _GRAD_CACHE[key] = res
     return res
 
 # ---------------- 圖層 ----------------
@@ -853,13 +857,15 @@ def overlay(face, readings=(), now=None):
         key = _overlay_key(face, readings, now)
     except Exception:
         key = None
-    if key is not None and key in _OV_CACHE:
-        return _OV_CACHE[key]
+    hit = _OV_CACHE.get(key) if key is not None else None   # get 一次完成，不會查到後剛好被丟掉
+    if hit is not None:
+        return hit
     res = _overlay_draw(face, readings, now)
     if key is not None:
-        if len(_OV_CACHE) >= _OV_CACHE_MAX:
-            _OV_CACHE.pop(next(iter(_OV_CACHE)))     # 丟掉最舊的一筆
-        _OV_CACHE[key] = res
+        with _CACHE_LOCK:
+            if len(_OV_CACHE) >= _OV_CACHE_MAX:
+                _OV_CACHE.pop(next(iter(_OV_CACHE)))   # 丟掉最舊的一筆
+            _OV_CACHE[key] = res
     return res
 
 
