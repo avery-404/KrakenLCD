@@ -3,7 +3,7 @@
 版本號採用 [語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修訂`。1.0 之前，次版本代表新增功能，修訂代表修正。
 Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). Before 1.0, MINOR adds features and PATCH fixes bugs.
 
-## [Unreleased]
+## [0.2.3] - 2026-12-25
 
 ### 中文
 - 修正：`config.json` 手改出錯（語法、型別、把數字寫成文字、存成含 BOM 的檔案）時，不再讓程式反覆當掉重連。讀不進來就沿用目前畫面並記一次紀錄，看不懂的欄位改用預設值；網頁控制台開啟時會提示格式錯誤。
@@ -101,6 +101,7 @@ First release.
 - Runs alongside Fan Control: no speed commands; CPU temperature finds Fan Control automatically and loads its DLLs from a copy (`lhm_lib\`) so Fan Control's files are never locked; after Fan Control updates, the program restarts on its own to load the new DLLs.
 - Diagnostic tool `tools/probe.py`.
 
+[0.2.3]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.3
 [0.2.2]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.2
 [0.2.1]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.1
 [0.2.0]: https://github.com/avery-404/KrakenLCD/releases/tag/v0.2.0
