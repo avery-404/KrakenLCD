@@ -14,7 +14,8 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - 修正：網頁控制台換燈效時保留音訊相關設定；回到分頁時重新讀取設定，避免用舊內容蓋掉手動修改。
 - 修正：圖片找不到而改顯示液溫畫面時，液溫數值會正常更新；開機時顯示卡感測器還沒準備好會再重試。
 - 資源：記憶體占用大幅下降（實測 numpy 的承諾記憶體由約 627 MB 降到 17 MB）；GIF 只解碼一次，輪播換頁不再重讀。
-- 效能紀錄：一次畫面更新超過 3 秒時，記下時間花在讀感測器、繪圖、轉換還是傳圖，用來追查偶發的長時間停頓（原因尚未確認）。
+- 修正：CPU 或顯示卡感測器偶爾要等十幾秒才回應時，LCD 畫面不再跟著停住。感測器改在背景讀取（CPU 與顯示卡各自獨立），畫面使用最近一次的數值；超過 30 秒沒有新數值就顯示為讀不到。
+- 效能紀錄：畫面更新或感測器讀取超過 3 秒時，記下時間花在哪一步、哪個感測器；每分鐘的紀錄也加上 CPU 與顯示卡感測器的最長讀取時間。
 - 排程以一般優先權執行（原本低於一般）。已建立排程的人重新執行一次 `install_autostart.ps1` 即可更新。
 
 ### English
@@ -26,7 +27,8 @@ Versions follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - Fixed: changing effects in the web console keeps the audio settings; returning to the tab reloads the settings so manual edits are not overwritten with stale values.
 - Fixed: the liquid temperature updates when a missing image falls back to the liquid face; GPU sensors that are not ready at startup are retried.
 - Resources: much lower memory use (measured: numpy's committed memory fell from about 627 MB to 17 MB); GIFs are decoded once instead of on every carousel page change.
-- Logging: when one screen update takes more than 3 s, the log shows whether the time went into reading sensors, drawing, converting or transferring, to help track down occasional long stalls (cause not yet confirmed).
+- Fixed: the LCD no longer freezes when the CPU or GPU sensors occasionally take more than ten seconds to respond. Sensors are now read in the background (CPU and GPU independently) and the screen uses the latest value; after 30 s without a new value it is shown as unavailable.
+- Logging: when a screen update or a sensor read takes more than 3 s, the log shows which step or sensor took the time; the per-minute line also includes the longest CPU and GPU sensor read.
 - The scheduled task now runs at normal priority (previously below normal). If you already created it, run `install_autostart.ps1` once more to update it.
 
 ## [0.2.2] - 2026-12-14

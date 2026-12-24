@@ -373,6 +373,104 @@ class SlowStepTest(LoopCase):
             self.assertIn(part, msgs[0])
 
 
+class SensorHubTest(unittest.TestCase):
+    """感測器在背景讀：再慢也不能卡住畫面，CPU 與顯示卡互不影響、分開計時。"""
+
+    class Slow:
+        """假感測器：gate 沒打開時，指定的那一組會一直卡著。"""
+
+        def __init__(self, stuck):
+            self.stuck, self.gate, self.closed, self.calls = stuck, threading.Event(), 0, []
+
+        def read(self, key, status=None):
+            self.calls.append(key)
+            if self.stuck and key.startswith(self.stuck):
+                self.gate.wait(10)
+            return (50.0 if key.startswith("CPU") else 60.0), "°"
+
+        def close(self):
+            self.closed += 1
+
+    def make(self, stuck=None, **const):
+        s = self.Slow(stuck)
+        for k, v in const.items():
+            p = mock.patch.object(app.SensorHub, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+        hub = app.SensorHub(s)
+        self.addCleanup(hub.close)
+        self.addCleanup(s.gate.set)          # 後加的先執行：先放行再關閉
+        return hub, s
+
+    def wait(self, cond, timeout=3.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def test_first_read_gets_value(self):
+        hub, _ = self.make()
+        self.assertEqual(hub.read("CPUTemp"), (50.0, "°"))
+
+    def test_stuck_cpu_blocks_neither_caller_nor_gpu(self):
+        hub, _ = self.make("CPU")
+        t0 = time.time()
+        self.assertEqual(hub.read("CPUTemp"), (None, "°"))
+        self.assertEqual(hub.read("GPUTemp"), (60.0, "°"))
+        self.assertLess(time.time() - t0, 1.5)
+
+    def test_last_value_is_kept_while_stuck(self):
+        hub, s = self.make(PERIOD_S=0.02)
+        hub.read("CPUTemp")
+        s.stuck = "CPU"
+        self.assertTrue(self.wait(lambda: hub.busy("CPU") > 0.1))
+        t0 = time.time()
+        self.assertEqual(hub.read("CPUTemp"), (50.0, "°"))
+        self.assertLess(time.time() - t0, 0.1)
+
+    def test_too_old_value_is_not_shown(self):
+        hub, s = self.make(PERIOD_S=0.02, MAX_AGE_S=0.2)
+        hub.read("CPUTemp")
+        s.stuck = "CPU"
+        self.assertTrue(self.wait(lambda: hub.busy("CPU") > 0.3))
+        self.assertEqual(hub.read("CPUTemp")[0], None)
+
+    def test_unused_sensor_is_not_polled(self):
+        hub, s = self.make(PERIOD_S=0.02, ACTIVE_S=0.1)
+        hub.read("CPUTemp")
+        time.sleep(0.4)
+        n = len(s.calls)
+        time.sleep(0.2)
+        self.assertEqual(len(s.calls), n)
+        self.assertNotIn("GPUTemp", s.calls)
+
+    def test_slow_group_is_logged_by_name(self):
+        with mock.patch.object(app, "_LOG") as log:
+            hub, s = self.make("GPU", SLOW_S=0.1)
+            hub.read("GPUTemp")
+            s.gate.set()
+            self.assertTrue(self.wait(lambda: log.info.called))
+            text = log.info.call_args[0][0] % log.info.call_args[0][1:]
+        self.assertIn("顯示卡感測器", text)
+        self.assertIn("GPUTemp", text)
+        self.assertGreater(hub.take_peaks()["GPU"], 0.1)
+
+    def test_liquid_temperature_comes_from_status(self):
+        hub, s = self.make()
+        self.assertEqual(hub.read("LiquidTemp", {"liquid": 33.5}), (33.5, "°"))
+        self.assertEqual(s.calls, [])
+
+    def test_close_does_not_wait_for_or_close_stuck_sensor(self):
+        hub, s = self.make("CPU")
+        hub.read("CPUTemp")
+        t0 = time.time()
+        hub.close()
+        self.assertLess(time.time() - t0, 3)
+        self.assertEqual(s.closed, 0)        # 還在讀的時候關掉底層會當掉
+
+
 class DeviceTest(unittest.TestCase):
     """kraken_device 本身的行為。"""
 

@@ -286,37 +286,131 @@ def fc_update_watch_thread(baseline):
 # ---------- 讀值 ----------
 class SensorHub:
     """
-    感測器的共用快取：常駐迴圈與網頁控制台（另一個執行緒）都透過它讀值。
-    加鎖避免兩個執行緒同時呼叫 LibreHardwareMonitor；同一個 key 0.8 秒內重複讀取直接回傳快取。
+    感測器的背景讀取與共用快取：常駐迴圈、RGB 執行緒與網頁控制台都透過它取值。
+
+    底層讀取（LibreHardwareMonitor、NVML）偶爾會等上十幾秒，所以放在背景執行緒，取值的人只拿最近一次的結果，
+    不會跟著卡住。CPU 與顯示卡各一條執行緒：其中一個卡住時另一個照常更新，耗時也分開記。
+    只讀最近有人要的項目，沒用到的不讀。
     """
     KEYS = ["LiquidTemp", "CPUTemp", "CPULoad", "CPUFrequency", "GPUTemp", "GPULoad", "GPUFrequency"]
+    GROUPS = {"CPU": "CPU 感測器", "GPU": "顯示卡感測器"}      # 讀值名稱開頭 → 紀錄裡的稱呼
+
+    PERIOD_S = 0.8      # 背景多久讀一輪（秒）
+    ACTIVE_S = 60.0     # 超過這麼久沒人要的項目就不再讀
+    MAX_AGE_S = 30.0    # 數值超過這麼舊就不顯示（寧可空白，也不要一直顯示過時的溫度）
+    WAIT_S = 0.3        # 還沒有可用的數值時，取值的人最多等這麼久
+    SLOW_S = 3.0        # 一輪讀超過幾秒就記一筆
 
     def __init__(self, sensors):
-        import threading
         self.s = sensors
-        self.lock = threading.Lock()
-        self.cache = {}
         self.status = None          # 最近一次水冷狀態（液溫來源）
+        self.cond = threading.Condition()   # 保護下面這些資料；有新數值或新需求時通知
+        self.values = {}            # key → (讀到的時間, (數值, 單位))
+        self.wanted = {}            # key → 最近一次有人要的時間
+        self.started = {}           # 組別 → 這一輪開始的時間（沒在讀就沒有這一項）
+        self.peaks = dict.fromkeys(self.GROUPS, 0.0)    # 各組一輪最長耗時（效能紀錄用）
+        self.alive = True
+        self.threads = []
+        if sensors:
+            self.threads = [threading.Thread(target=self._worker, args=(g,), daemon=True, name="sensor-" + g)
+                            for g in self.GROUPS]
+            for t in self.threads:
+                t.start()
+
+    # ---------- 背景執行緒 ----------
+    def _worker(self, group):
+        """一組感測器的讀取迴圈。"""
+        while True:
+            with self.cond:
+                keys = self._due(group)
+                while self.alive and not keys:
+                    self.cond.wait(self.PERIOD_S)
+                    keys = self._due(group)
+                if not self.alive:
+                    return
+                t0 = self.started[group] = time.monotonic()
+            cpu0, parts = time.thread_time(), []
+            for key in keys:
+                t1 = time.monotonic()
+                try:
+                    v = self.s.read(key)
+                except Exception as e:
+                    _warn_once("%s 讀取失敗：%s" % (key, e))
+                    v = (None, self._unit(key))
+                now = time.monotonic()
+                parts.append("%s %.1f" % (key, now - t1))
+                with self.cond:                       # 讀到一項就先交出去，不必等整組讀完
+                    self.values[key] = (now, v)
+                    self.cond.notify_all()
+            spent = time.monotonic() - t0
+            with self.cond:
+                self.started.pop(group, None)
+                self.peaks[group] = max(self.peaks[group], spent)
+            if spent >= self.SLOW_S:                  # 不影響畫面，但要知道是誰慢
+                _LOG.info("%s讀取花了 %.1f 秒（%s 秒；本執行緒 CPU %.1f 秒）", self.GROUPS[group], spent,
+                          "、".join(parts), time.thread_time() - cpu0)
+
+    def _due(self, group):
+        """這一組現在該讀的項目：最近有人要，而且上次讀已超過 PERIOD_S。呼叫時要持有 cond。"""
+        now = time.monotonic()
+        return [k for k, t in self.wanted.items() if k.startswith(group) and now - t <= self.ACTIVE_S
+                and (k not in self.values or now - self.values[k][0] >= self.PERIOD_S)]
+
+    # ---------- 取值 ----------
+    @staticmethod
+    def _unit(key):
+        """讀不到數值時用的單位。"""
+        return "%" if key.endswith("Load") else "GHz" if key.endswith("Frequency") else "°"
+
+    def _usable(self, key):
+        """還不算太舊的數值；沒有就回傳 None。呼叫時要持有 cond。"""
+        hit = self.values.get(key)
+        return hit[1] if hit and time.monotonic() - hit[0] <= self.MAX_AGE_S else None
 
     def read(self, key, status=None):
+        """取最近一次的 (數值, 單位)。第一次要這個項目時最多等 WAIT_S，之後不等。"""
         if status:
             self.status = status
-        now = time.time()
-        with self.lock:
-            hit = self.cache.get(key)
-            if hit and now - hit[0] < 0.8:
-                return hit[1]
-            v = self.s.read(key, self.status) if self.s else (None, "")
-            self.cache[key] = (now, v)
-            return v
+        if key == "LiquidTemp":                       # 液溫由主迴圈從水冷讀，不經過背景執行緒
+            return (self.status or {}).get("liquid"), "°"
+        group = key[:3]
+        if not self.threads or group not in self.GROUPS:
+            return None, self._unit(key)
+        with self.cond:
+            self.wanted[key] = time.monotonic()
+            v = self._usable(key)
+            if v is None:
+                self.cond.notify_all()                # 叫醒背景執行緒馬上讀
+                if self.busy(group) < self.WAIT_S:    # 已經卡住了就不用等
+                    self.cond.wait_for(lambda: self._usable(key) is not None, self.WAIT_S)
+                    v = self._usable(key)
+        return v if v is not None else (None, self._unit(key))
+
+    def busy(self, group):
+        """這一組目前這一輪已經讀了幾秒；沒在讀回傳 0。"""
+        t = self.started.get(group)
+        return 0.0 if t is None else time.monotonic() - t
+
+    def take_peaks(self):
+        """上次呼叫到現在，各組一輪最長花幾秒（還沒讀完的也算）；取出後歸零。"""
+        with self.cond:
+            out = {g: max(self.peaks[g], self.busy(g)) for g in self.GROUPS}
+            self.peaks = dict.fromkeys(self.GROUPS, 0.0)
+        return out
 
     def snapshot(self):
         """所有讀值目前的數值（給網頁顯示）。"""
         return {k: list(self.read(k)) for k in self.KEYS}
 
     def close(self):
-        """關閉底層感測器（LibreHardwareMonitor、NVML）。"""
-        if self.s:
+        """停掉背景執行緒並關閉底層感測器（LibreHardwareMonitor、NVML）。"""
+        with self.cond:
+            self.alive = False
+            self.cond.notify_all()
+        for t in self.threads:
+            t.join(1.0)
+        # 還卡在讀取裡就不要關底層（會存取到已釋放的東西）；程式結束時系統會回收
+        if self.s and not any(t.is_alive() for t in self.threads):
             self.s.close()
 
 
@@ -827,9 +921,12 @@ def run_loop(args):
                             rgb_kind = "韌體燈效"
                         else:
                             rgb_kind = "逐格送出最長 %.0f ms" % (1000 * engine.send_max)
-                        _LOG.info("效能：LCD %d 張（平均 %.0f ms、最長 %.0f ms，累計重送 %d），RGB %.1f 格/秒（%s），主迴圈最長 %.0f ms%s",
+                        peaks = sensors.take_peaks()
+                        _LOG.info("效能：LCD %d 張（平均 %.0f ms、最長 %.0f ms，累計重送 %d），RGB %.1f 格/秒（%s），主迴圈最長 %.0f ms，"
+                                  "感測器最長 CPU %.0f ms／顯示卡 %.0f ms%s",
                                   st["lcd"], 1000 * st["lcd_s"] / max(1, st["lcd"]), 1000 * st["lcd_max"],
                                   k.frame_retries, rgb_n / el, rgb_kind, 1000 * st["loop_max"],
+                                  *(1000 * peaks[g] for g in ("CPU", "GPU")),
                                   "，音訊擷取因沒聲音累計重開 %d 次" % aud.reopens if aud is not None else "")
                         if engine:
                             engine.send_max = 0.0
